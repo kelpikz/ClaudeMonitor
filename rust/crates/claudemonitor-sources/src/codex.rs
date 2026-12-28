@@ -1,31 +1,48 @@
-//! OpenAI Codex HTTP usage source reading `$CODEX_HOME/auth.json` and `config.toml`.
+//! OpenAI Codex CLI usage source using `codex app-server` JSON-RPC 2.0 over stdio
+//! (`initialize` -> `initialized` -> `account/read` -> `config/read` -> `account/rateLimits/read`),
+//! matching T3 Code.
 
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use chrono::{DateTime, Utc};
 use claudemonitor_core::models::{FetchError, ProviderId, Reading, UsageWindow};
 use claudemonitor_core::time::{Clock, ObservedAt, ResetsAt, SystemClock};
-use serde_json::Value;
+use serde_json::{Value, json};
 
 use crate::claude::user_home_dir;
-use crate::http::{DEFAULT_REQUEST_TIMEOUT, get_json_with_status};
+use crate::cli_runner::CliRunner;
+use crate::cli_session::{EnvChange, JsonLineSession, SessionError};
 use crate::source::ReadingSource;
 
-/// ChatGPT backend usage endpoint URL used by Codex CLI.
-pub const CODEX_USAGE_URL: &str = "https://chatgpt.com/backend-api/wham/usage";
+/// Default Codex CLI executable name.
+pub const DEFAULT_CODEX_PROGRAM: &str = "codex";
 
-/// User-Agent header sent to the ChatGPT usage endpoint.
-pub const CODEX_USER_AGENT: &str = "ClaudeMonitor/0.1";
+/// Default end-to-end timeout for a Codex `app-server` usage probe (matches T3 Code's 20s budget).
+pub const DEFAULT_CODEX_TIMEOUT: Duration = Duration::from_secs(20);
 
-/// Parsed Codex credentials from `auth.json`.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct CodexCredentials {
-    pub access_token: String,
-    pub account_id: Option<String>,
-    pub expires_at: Option<DateTime<Utc>>,
+/// Sub-deadline for optional `config/read` routing verification (matches T3 Code's 3s cap).
+const CODEX_CONFIG_READ_TIMEOUT: Duration = Duration::from_secs(3);
+
+/// Client identifier sent during `codex app-server` initialization.
+const CODEX_CLIENT_NAME: &str = "ClaudeMonitor";
+
+/// Minimum window duration in minutes treated as a weekly/monthly allowance window.
+const WEEK_MINS: u64 = 7 * 24 * 60;
+
+/// JSON-RPC request IDs used during a single probe session.
+const REQ_INITIALIZE: u64 = 1;
+const REQ_ACCOUNT_READ: u64 = 2;
+const REQ_CONFIG_READ: u64 = 3;
+const REQ_RATE_LIMITS_READ: u64 = 4;
+
+/// Account classification returned by [`check_codex_account`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CodexAccountKind {
+    ChatGpt,
+    OtherAuthenticated,
 }
 
 /// Locate Codex's home folder, honoring `CODEX_HOME` with fallback to `~/.codex`.
@@ -36,40 +53,203 @@ pub fn codex_home() -> PathBuf {
     }
 }
 
-/// Decode a single base64url alphabet byte to its 6-bit value.
-fn b64url_value(byte: u8) -> Option<u8> {
-    match byte {
-        b'A'..=b'Z' => Some(byte - b'A'),
-        b'a'..=b'z' => Some(byte - b'a' + 26),
-        b'0'..=b'9' => Some(byte - b'0' + 52),
-        b'-' => Some(62),
-        b'_' => Some(63),
-        _ => None,
+/// Build the argv for starting `codex app-server`, matching T3 Code's `codexAppServerArgs`.
+pub fn codex_app_server_args() -> Vec<String> {
+    vec![
+        "app-server".to_string(),
+        "-c".to_string(),
+        "thread_unload_delay_secs=0".to_string(),
+    ]
+}
+
+/// Build the environment overrides for `codex app-server`, preserving any user override.
+pub fn codex_probe_env_changes() -> Vec<EnvChange> {
+    if std::env::var_os("CODEX_INTERNAL_ORIGINATOR_OVERRIDE").is_some() {
+        return Vec::new();
+    }
+    vec![EnvChange::Set(
+        "CODEX_INTERNAL_ORIGINATOR_OVERRIDE".to_string(),
+        CODEX_CLIENT_NAME.to_string(),
+    )]
+}
+
+/// Build the JSON-RPC `initialize` request sent to `codex app-server`.
+pub fn initialize_request_json(id: u64) -> Value {
+    json!({
+        "id": id,
+        "method": "initialize",
+        "params": {
+            "clientInfo": {
+                "name": CODEX_CLIENT_NAME,
+                "title": CODEX_CLIENT_NAME,
+                "version": env!("CARGO_PKG_VERSION")
+            },
+            "capabilities": {
+                "experimentalApi": true
+            }
+        }
+    })
+}
+
+/// Build the JSON-RPC `initialized` notification sent after `initialize` succeeds.
+pub fn initialized_notification_json() -> Value {
+    json!({
+        "method": "initialized"
+    })
+}
+
+/// Build the JSON-RPC `account/read` request.
+pub fn account_read_request_json(id: u64) -> Value {
+    json!({
+        "id": id,
+        "method": "account/read",
+        "params": {}
+    })
+}
+
+/// Build the JSON-RPC `config/read` request (`includeLayers: false`).
+pub fn config_read_request_json(id: u64) -> Value {
+    json!({
+        "id": id,
+        "method": "config/read",
+        "params": {
+            "includeLayers": false
+        }
+    })
+}
+
+/// Build the JSON-RPC `account/rateLimits/read` request (`params: null`).
+pub fn rate_limits_read_request_json(id: u64) -> Value {
+    json!({
+        "id": id,
+        "method": "account/rateLimits/read",
+        "params": null
+    })
+}
+
+/// Return true if `msg` is a JSON-RPC response carrying numeric `id`.
+pub fn is_jsonrpc_response_for(msg: &Value, id: u64) -> bool {
+    msg.get("id").and_then(Value::as_u64) == Some(id)
+        && (msg.get("result").is_some() || msg.get("error").is_some())
+}
+
+/// Extract the `result` value from a JSON-RPC response, or `(code, message)` on error.
+pub fn extract_jsonrpc_result(msg: &Value) -> Result<&Value, (Option<i64>, String)> {
+    if let Some(err) = msg.get("error") {
+        let code = err.get("code").and_then(Value::as_i64);
+        let message = err
+            .get("message")
+            .and_then(Value::as_str)
+            .unwrap_or("JSON-RPC request failed")
+            .to_string();
+        return Err((code, message));
+    }
+    msg.get("result")
+        .ok_or_else(|| (None, "missing JSON-RPC result".to_string()))
+}
+
+/// Inspect Codex's `account/read` result, mirroring T3 Code's `CodexProvider.ts`.
+///
+/// Missing account with `requiresOpenaiAuth: true` returns `NoCredentials`;
+/// API-key logins have no ChatGPT subscription allowance and return `NoData`.
+pub fn check_codex_account(account_result: &Value) -> Result<CodexAccountKind, FetchError> {
+    let obj = account_result.as_object().ok_or(FetchError::BadResponse)?;
+    let requires_auth = obj
+        .get("requiresOpenaiAuth")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+
+    match obj.get("account") {
+        None | Some(Value::Null) => {
+            if requires_auth {
+                Err(FetchError::NoCredentials)
+            } else {
+                Err(FetchError::NoData)
+            }
+        }
+        Some(Value::Object(acc)) => match acc.get("type").and_then(Value::as_str) {
+            Some("apiKey") => Err(FetchError::NoData),
+            Some("chatgpt") => Ok(CodexAccountKind::ChatGpt),
+            _ => Ok(CodexAccountKind::OtherAuthenticated),
+        },
+        Some(_) => Err(FetchError::BadResponse),
     }
 }
 
-/// Decode base64url bytes (with or without `=` padding) for JWT payload inspection.
-fn decode_base64url(input: &str) -> Option<Vec<u8>> {
-    let trimmed = input.trim_end_matches('=');
-    let bytes = trimmed.as_bytes();
-    if bytes.len() % 4 == 1 {
-        return None;
+/// Extract an optional trimmed base URL string field from a JSON object.
+fn read_optional_url_field<'a>(
+    obj: &'a serde_json::Map<String, Value>,
+    key: &str,
+) -> Result<Option<&'a str>, ()> {
+    match obj.get(key) {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::String(s)) if s.trim().is_empty() => Ok(None),
+        Some(Value::String(s)) => Ok(Some(s.trim())),
+        Some(_) => Err(()),
     }
-    let mut out = Vec::with_capacity((bytes.len() * 3) / 4);
-    for chunk in bytes.chunks(4) {
-        let v0 = b64url_value(chunk[0])? as u32;
-        let v1 = b64url_value(chunk[1])? as u32;
-        out.push(((v0 << 2) | (v1 >> 4)) as u8);
-        if chunk.len() > 2 {
-            let v2 = b64url_value(chunk[2])? as u32;
-            out.push((((v1 & 0x0f) << 4) | (v2 >> 2)) as u8);
-            if chunk.len() > 3 {
-                let v3 = b64url_value(chunk[3])? as u32;
-                out.push((((v2 & 0x03) << 6) | v3) as u8);
-            }
+}
+
+/// Extract the effective base URL from Codex's `config/read` payload.
+///
+/// `Ok(None)` means Codex's built-in OpenAI default; `Err(())` means an unreadable route.
+fn codex_route_base_url(config: &Value) -> Result<Option<&str>, ()> {
+    let obj = config.as_object().ok_or(())?;
+    let provider_id = match obj.get("model_provider") {
+        None | Some(Value::Null) => "openai",
+        Some(Value::String(s)) => s.as_str(),
+        Some(_) => return Err(()),
+    };
+    if provider_id == "openai" {
+        if let Some(url) = read_optional_url_field(obj, "openai_base_url")? {
+            return Ok(Some(url));
         }
+        if let Some(openai_provider) = obj
+            .get("model_providers")
+            .and_then(Value::as_object)
+            .and_then(|providers| providers.get("openai"))
+            .and_then(Value::as_object)
+        {
+            return read_optional_url_field(openai_provider, "base_url");
+        }
+        return Ok(None);
     }
-    Some(out)
+    let providers = obj
+        .get("model_providers")
+        .and_then(Value::as_object)
+        .ok_or(())?;
+    let provider = providers
+        .get(provider_id)
+        .and_then(Value::as_object)
+        .ok_or(())?;
+    read_optional_url_field(provider, "base_url")
+}
+
+/// Return true if Codex's routing config targets native OpenAI (`api.openai.com` / `chatgpt.com`).
+///
+/// Matches T3 Code's `routesToNativeOpenai` in `CodexProvider.ts`.
+pub fn routes_to_native_openai(config: &Value) -> bool {
+    let Ok(base_url) = codex_route_base_url(config) else {
+        return false;
+    };
+    let Some(url) = base_url else {
+        return true;
+    };
+    let Some(scheme) = url.get(..8) else {
+        return false;
+    };
+    if !scheme.eq_ignore_ascii_case("https://") {
+        return false;
+    }
+    let rest = &url[8..];
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+    let host = authority
+        .split('@')
+        .next_back()
+        .unwrap_or("")
+        .split(':')
+        .next()
+        .unwrap_or("");
+    host.eq_ignore_ascii_case("api.openai.com") || host.eq_ignore_ascii_case("chatgpt.com")
 }
 
 /// Convert a finite Unix-seconds float into a UTC timestamp.
@@ -87,98 +267,47 @@ fn timestamp_from_unix_seconds(secs: f64) -> Option<DateTime<Utc>> {
     DateTime::from_timestamp(adj_secs, adj_nanos)
 }
 
-/// Extract an optional `exp` timestamp from a JWT without verifying it.
-///
-/// Opaque or malformed tokens return `None` so they are still sent to the server.
-pub fn token_expiry(access_token: &str) -> Option<DateTime<Utc>> {
-    let mut parts = access_token.split('.');
-    let _header = parts.next()?;
-    let payload_b64 = parts.next()?;
-    let _sig = parts.next()?;
-    if parts.next().is_some() {
-        return None;
-    }
-
-    let payload_bytes = decode_base64url(payload_b64)?;
-    let claims: Value = serde_json::from_slice(&payload_bytes).ok()?;
-    let exp = claims.get("exp")?.as_f64()?;
-    timestamp_from_unix_seconds(exp)
-}
-
-/// Parse Codex `auth.json` payload into credentials.
-pub fn parse_credentials(payload: &Value) -> Option<CodexCredentials> {
-    let tokens = payload.get("tokens")?.as_object()?;
-    let access_token = tokens.get("access_token")?.as_str()?.trim();
-    if access_token.is_empty() {
-        return None;
-    }
-
-    let account_id = tokens
-        .get("account_id")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(str::to_string);
-
-    let expires_at = token_expiry(access_token);
-    Some(CodexCredentials {
-        access_token: access_token.to_string(),
-        account_id,
-        expires_at,
-    })
-}
-
-/// Read and parse Codex `auth.json` from disk, returning `NoCredentials` if unavailable.
-fn read_credentials_file(path: &Path) -> Result<CodexCredentials, FetchError> {
-    let raw = fs::read_to_string(path).map_err(|err| {
-        tracing::warn!(path = %path.display(), error = %err, "codex credentials unavailable");
-        FetchError::NoCredentials
-    })?;
-    let payload: Value = serde_json::from_str(&raw).map_err(|err| {
-        tracing::warn!(path = %path.display(), error = %err, "codex auth.json invalid");
-        FetchError::NoCredentials
-    })?;
-    parse_credentials(&payload).ok_or_else(|| {
-        tracing::warn!(path = %path.display(), "codex auth.json missing access_token");
-        FetchError::NoCredentials
-    })
-}
-
-/// Parse Codex's `reset_at` field (Unix seconds number or numeric string, or null).
-fn parse_reset_at(value: &Value) -> Result<Option<ResetsAt>, FetchError> {
+/// Parse Codex's `resetsAt` field (Unix seconds number/numeric string, RFC3339 string, or null).
+fn parse_resets_at(value: &Value) -> Result<Option<ResetsAt>, FetchError> {
     if value.is_null() {
         return Ok(None);
     }
     if let Some(secs) = value.as_f64() {
+        if secs <= 0.0 {
+            return Ok(None);
+        }
         return timestamp_from_unix_seconds(secs)
             .map(|dt| Some(ResetsAt(dt)))
             .ok_or(FetchError::BadResponse);
     }
     if let Some(s) = value.as_str() {
-        if let Ok(secs) = s.trim().parse::<f64>() {
+        let trimmed = s.trim();
+        if let Ok(secs) = trimmed.parse::<f64>() {
+            if secs <= 0.0 {
+                return Ok(None);
+            }
             return timestamp_from_unix_seconds(secs)
                 .map(|dt| Some(ResetsAt(dt)))
                 .ok_or(FetchError::BadResponse);
         }
-        if let Ok(dt) = DateTime::parse_from_rfc3339(s.trim()) {
+        if let Ok(dt) = DateTime::parse_from_rfc3339(trimmed) {
             return Ok(Some(ResetsAt(dt.with_timezone(&Utc))));
         }
     }
     Err(FetchError::BadResponse)
 }
 
-/// Read a finite percentage from a JSON number or a numeric string.
+/// Read a finite percentage from a JSON number or numeric string, clamped to `[0.0, 100.0]`.
 fn parse_percent(value: &Value) -> Option<f64> {
     value
         .as_f64()
         .or_else(|| value.as_str()?.trim().parse().ok())
         .filter(|percent| percent.is_finite())
+        .map(|percent| percent.clamp(0.0, 100.0))
 }
 
-/// Parse one Codex rate-limit window (`used_percent`, optional `reset_at`).
-///
-/// A null or empty object means the account has no such window.
-fn parse_window(raw: &Value) -> Result<Option<UsageWindow>, FetchError> {
+/// Parse one Codex `app-server` rate-limit window (`usedPercent`, `resetsAt`, `windowDurationMins`).
+fn parse_app_server_window(raw: &Value) -> Result<Option<(UsageWindow, Option<u64>)>, FetchError> {
     if raw.is_null() {
         return Ok(None);
     }
@@ -187,44 +316,133 @@ fn parse_window(raw: &Value) -> Result<Option<UsageWindow>, FetchError> {
         return Ok(None);
     }
     let utilization_pct = obj
-        .get("used_percent")
+        .get("usedPercent")
         .and_then(parse_percent)
         .ok_or(FetchError::BadResponse)?;
-
-    let resets_at = match obj.get("reset_at") {
+    let resets_at = match obj.get("resetsAt") {
         None | Some(Value::Null) => None,
-        Some(raw_reset) => parse_reset_at(raw_reset)?,
+        Some(raw_reset) => parse_resets_at(raw_reset)?,
     };
-
-    Ok(Some(UsageWindow {
-        utilization_pct,
-        resets_at,
-    }))
+    let duration_mins = obj.get("windowDurationMins").and_then(Value::as_u64);
+    Ok(Some((
+        UsageWindow {
+            utilization_pct,
+            resets_at,
+        },
+        duration_mins,
+    )))
 }
 
-/// Parse ChatGPT `/wham/usage` response JSON into `(five_hour, seven_day)` windows.
-pub fn parse_usage_windows(
-    body: &Value,
+/// Parse Codex `app-server` `account/rateLimits/read` result into `(five_hour, seven_day)`.
+///
+/// Mirrors T3 Code's `codexUsageLimits.ts`: prefers `rateLimitsByLimitId["codex"]` over
+/// top-level `rateLimits`, ignores non-`"codex"` `limitId` snapshots, and maps `primary` /
+/// `secondary` windows onto ClaudeMonitor's 5h/7d slots.
+pub fn parse_app_server_rate_limits(
+    result: &Value,
 ) -> Result<(Option<UsageWindow>, Option<UsageWindow>), FetchError> {
-    let obj = body.as_object().ok_or(FetchError::BadResponse)?;
-    let rate_limit = match obj.get("rate_limit") {
-        None | Some(Value::Null) => return Err(FetchError::NoData),
-        Some(val) => val.as_object().ok_or(FetchError::BadResponse)?,
-    };
+    let obj = result.as_object().ok_or(FetchError::BadResponse)?;
 
-    let five_hour = match rate_limit.get("primary_window") {
-        Some(val) => parse_window(val)?,
-        None => None,
-    };
-    let seven_day = match rate_limit.get("secondary_window") {
-        Some(val) => parse_window(val)?,
-        None => None,
-    };
+    let by_id = obj
+        .get("rateLimitsByLimitId")
+        .and_then(Value::as_object)
+        .and_then(|map| map.get("codex"))
+        .filter(|val| !val.is_null());
 
-    if five_hour.is_none() && seven_day.is_none() {
+    let snapshot_val = by_id.or_else(|| obj.get("rateLimits").filter(|val| !val.is_null()));
+    let Some(snapshot_val) = snapshot_val else {
+        return Err(FetchError::NoData);
+    };
+    let snapshot = snapshot_val.as_object().ok_or(FetchError::BadResponse)?;
+
+    // Keep model-specific limits out of main allowance rows; older CLIs omit limitId.
+    if let Some(limit_id) = snapshot.get("limitId").and_then(Value::as_str)
+        && !limit_id.is_empty()
+        && limit_id != "codex"
+    {
         return Err(FetchError::NoData);
     }
+
+    let primary = match snapshot.get("primary") {
+        Some(val) => parse_app_server_window(val)?,
+        None => None,
+    };
+    let secondary = match snapshot.get("secondary") {
+        Some(val) => parse_app_server_window(val)?,
+        None => None,
+    };
+
+    let (five_hour, seven_day) = match (primary, secondary) {
+        (None, None) => return Err(FetchError::NoData),
+        (Some((p_win, Some(mins))), None) if mins >= WEEK_MINS => (None, Some(p_win)),
+        (Some((p_win, _)), Some((s_win, _))) => (Some(p_win), Some(s_win)),
+        (Some((p_win, _)), None) => (Some(p_win), None),
+        (None, Some((s_win, _))) => (None, Some(s_win)),
+    };
+
     Ok((five_hour, seven_day))
+}
+
+/// Classify a Codex `app-server` JSON-RPC error or stderr diagnostic into a [`FetchError`].
+pub fn classify_codex_rpc_error(_code: Option<i64>, message: &str) -> FetchError {
+    let lower = message.to_ascii_lowercase();
+    if lower.contains("429")
+        || lower.contains("too many requests")
+        || lower.contains("rate limit exceeded")
+        || lower.contains("rate_limit_exceeded")
+        || lower.contains("rate limited")
+        || lower.contains("rate-limited")
+    {
+        return FetchError::RateLimited;
+    }
+    if lower.contains("codex login")
+        || lower.contains("not signed in")
+        || lower.contains("not logged in")
+        || lower.contains("login required")
+        || lower.contains("no credentials")
+    {
+        return FetchError::NoCredentials;
+    }
+    if lower.contains("401")
+        || lower.contains("403")
+        || lower.contains("unauthorized")
+        || lower.contains("token expired")
+        || lower.contains("expired")
+        || lower.contains("refresh token")
+    {
+        return FetchError::TokenExpired;
+    }
+    if lower.contains("timed out") || lower.contains("timeout") {
+        return FetchError::Timeout;
+    }
+    if lower.contains("connection")
+        || lower.contains("network")
+        || lower.contains("offline")
+        || lower.contains("dns")
+        || lower.contains("econnrefused")
+        || lower.contains("enotfound")
+    {
+        return FetchError::Offline;
+    }
+    FetchError::Unknown
+}
+
+/// Map a [`SessionError`] from `codex app-server` onto [`FetchError`].
+fn classify_session_error(err: &SessionError) -> FetchError {
+    match err {
+        SessionError::Timeout => FetchError::Timeout,
+        SessionError::TooManyStrayLines | SessionError::InvalidProtocol(_) => {
+            FetchError::BadResponse
+        }
+        SessionError::ProcessExited { stderr_tail, .. } => {
+            if stderr_tail.is_empty() {
+                FetchError::Unknown
+            } else {
+                classify_codex_rpc_error(None, stderr_tail)
+            }
+        }
+        SessionError::SpawnFailed(_) | SessionError::WriteFailed(_) => FetchError::Unknown,
+    }
 }
 
 /// Read Codex's `config.toml` into a TOML table, returning `None` if missing or invalid.
@@ -276,66 +494,102 @@ pub fn configured_mcp_servers_from_config(config_path: &Path) -> Vec<String> {
     names
 }
 
-/// Build an error [`Reading`] for Codex with optional status code.
-fn error_reading(observed_at: ObservedAt, error: FetchError, status_code: Option<u16>) -> Reading {
+/// Build an error [`Reading`] for Codex.
+fn error_reading(observed_at: ObservedAt, error: FetchError) -> Reading {
     Reading {
         provider: ProviderId::Codex,
         observed_at,
         five_hour: None,
         seven_day: None,
         error: Some(error),
-        status_code,
+        status_code: None,
         retry_after_seconds: None,
     }
 }
 
-/// Usage source for OpenAI Codex accounts.
-pub struct CodexHttpSource {
-    auth_path: PathBuf,
+/// Send one JSON-RPC request and wait for its matching response before `deadline`.
+fn rpc_call(
+    session: &mut JsonLineSession,
+    id: u64,
+    request: &Value,
+    deadline: Instant,
+) -> Result<Value, RpcCallError> {
+    session
+        .send_json(request)
+        .map_err(RpcCallError::Session)?;
+    let response = session
+        .recv_json_until(deadline, |msg| is_jsonrpc_response_for(msg, id))
+        .map_err(RpcCallError::Session)?;
+    extract_jsonrpc_result(&response)
+        .cloned()
+        .map_err(|(code, message)| RpcCallError::JsonRpc { code, message })
+}
+
+/// Error returned by a single JSON-RPC request/response round-trip.
+enum RpcCallError {
+    Session(SessionError),
+    JsonRpc { code: Option<i64>, message: String },
+}
+
+impl RpcCallError {
+    /// Convert this RPC or transport failure into a normalized [`FetchError`].
+    fn to_fetch_error(&self) -> FetchError {
+        match self {
+            RpcCallError::Session(err) => classify_session_error(err),
+            RpcCallError::JsonRpc { code, message } => classify_codex_rpc_error(*code, message),
+        }
+    }
+}
+
+/// Usage source for OpenAI Codex backed by `codex app-server` JSON-RPC 2.0.
+pub struct CodexCliSource {
+    program: String,
     config_path: PathBuf,
-    usage_url: String,
     timeout: Duration,
+    config_read_timeout: Duration,
     clock: Arc<dyn Clock>,
+    cli_runner: Arc<CliRunner>,
 }
 
-impl Default for CodexHttpSource {
+impl Default for CodexCliSource {
     fn default() -> Self {
-        Self::from_codex_home(codex_home())
+        Self::new(Arc::new(CliRunner::new()))
     }
 }
 
-impl CodexHttpSource {
-    /// Create a Codex usage source rooted at `codex_home_dir`.
-    pub fn from_codex_home(codex_home_dir: PathBuf) -> Self {
+impl CodexCliSource {
+    /// Create a Codex CLI usage source rooted at [`codex_home`] and sharing `cli_runner`.
+    pub fn new(cli_runner: Arc<CliRunner>) -> Self {
+        Self::from_codex_home(codex_home(), cli_runner)
+    }
+
+    /// Create a Codex CLI usage source rooted at `codex_home_dir` and sharing `cli_runner`.
+    pub fn from_codex_home(codex_home_dir: PathBuf, cli_runner: Arc<CliRunner>) -> Self {
         Self {
-            auth_path: codex_home_dir.join("auth.json"),
+            program: DEFAULT_CODEX_PROGRAM.to_string(),
             config_path: codex_home_dir.join("config.toml"),
-            usage_url: CODEX_USAGE_URL.to_string(),
-            timeout: DEFAULT_REQUEST_TIMEOUT,
+            timeout: DEFAULT_CODEX_TIMEOUT,
+            config_read_timeout: CODEX_CONFIG_READ_TIMEOUT,
             clock: Arc::new(SystemClock),
+            cli_runner,
         }
     }
 
-    /// Create a Codex usage source with explicit `auth.json` and `config.toml` paths.
-    pub fn new(auth_path: PathBuf, config_path: PathBuf) -> Self {
-        Self {
-            auth_path,
-            config_path,
-            usage_url: CODEX_USAGE_URL.to_string(),
-            timeout: DEFAULT_REQUEST_TIMEOUT,
-            clock: Arc::new(SystemClock),
-        }
-    }
-
-    /// Override the usage endpoint URL (used by contract tests).
-    pub fn with_usage_url(mut self, url: impl Into<String>) -> Self {
-        self.usage_url = url.into();
+    /// Override the Codex executable path/name (used by tests).
+    pub fn with_program(mut self, program: impl Into<String>) -> Self {
+        self.program = program.into();
         self
     }
 
-    /// Override the HTTP request timeout.
+    /// Override the end-to-end probe timeout.
     pub fn with_timeout(mut self, timeout: Duration) -> Self {
         self.timeout = timeout;
+        self
+    }
+
+    /// Override the optional `config/read` sub-timeout (used by tests).
+    pub fn with_config_read_timeout(mut self, timeout: Duration) -> Self {
+        self.config_read_timeout = timeout;
         self
     }
 
@@ -350,60 +604,116 @@ impl CodexHttpSource {
         configured_mcp_servers_from_config(&self.config_path)
     }
 
-    /// Return the configured `auth.json` path.
-    pub fn auth_path(&self) -> &Path {
-        &self.auth_path
+    /// Spawn `codex app-server` and run the JSON-RPC usage probe.
+    fn fetch_via_app_server(&self) -> Result<(Option<UsageWindow>, Option<UsageWindow>), FetchError> {
+        let deadline = Instant::now() + self.timeout;
+        let args = codex_app_server_args();
+        let env_changes = codex_probe_env_changes();
+
+        let mut session = JsonLineSession::spawn(&self.program, &args, &env_changes).map_err(|err| {
+            tracing::warn!(program = %self.program, error = %err, "codex app-server spawn failed");
+            classify_session_error(&err)
+        })?;
+
+        let outcome = self.run_rpc_exchange(&mut session, deadline);
+        session.close();
+        outcome
+    }
+
+    /// Run `initialize` -> `initialized` -> `account/read` -> `config/read` -> `account/rateLimits/read`.
+    fn run_rpc_exchange(
+        &self,
+        session: &mut JsonLineSession,
+        deadline: Instant,
+    ) -> Result<(Option<UsageWindow>, Option<UsageWindow>), FetchError> {
+        rpc_call(
+            session,
+            REQ_INITIALIZE,
+            &initialize_request_json(REQ_INITIALIZE),
+            deadline,
+        )
+        .map_err(|err| {
+            tracing::warn!("codex app-server initialize failed");
+            err.to_fetch_error()
+        })?;
+
+        session
+            .send_json(&initialized_notification_json())
+            .map_err(|err| {
+                tracing::warn!(error = %err, "codex initialized notification failed");
+                classify_session_error(&err)
+            })?;
+
+        let account_result = rpc_call(
+            session,
+            REQ_ACCOUNT_READ,
+            &account_read_request_json(REQ_ACCOUNT_READ),
+            deadline,
+        )
+        .map_err(|err| {
+            tracing::warn!("codex account/read failed");
+            err.to_fetch_error()
+        })?;
+        check_codex_account(&account_result)?;
+
+        let config_deadline = deadline.min(Instant::now() + self.config_read_timeout);
+        match rpc_call(
+            session,
+            REQ_CONFIG_READ,
+            &config_read_request_json(REQ_CONFIG_READ),
+            config_deadline,
+        ) {
+            Ok(config_result) => {
+                let effective_config = config_result.get("config").unwrap_or(&config_result);
+                if !routes_to_native_openai(effective_config) {
+                    tracing::info!("codex routes to a custom endpoint; skipping native quota read");
+                    return Err(FetchError::NoData);
+                }
+            }
+            Err(RpcCallError::JsonRpc { code, message }) => {
+                tracing::debug!(?code, %message, "codex config/read rejected; continuing");
+            }
+            Err(RpcCallError::Session(SessionError::Timeout)) if Instant::now() < deadline => {
+                tracing::warn!("codex config/read timed out before overall deadline; continuing");
+            }
+            Err(RpcCallError::Session(err)) => {
+                tracing::warn!(error = %err, "codex config/read session error");
+                return Err(classify_session_error(&err));
+            }
+        }
+
+        let rate_limits_result = rpc_call(
+            session,
+            REQ_RATE_LIMITS_READ,
+            &rate_limits_read_request_json(REQ_RATE_LIMITS_READ),
+            deadline,
+        )
+        .map_err(|err| {
+            tracing::warn!("codex account/rateLimits/read failed");
+            err.to_fetch_error()
+        })?;
+
+        parse_app_server_rate_limits(&rate_limits_result)
     }
 }
 
-impl ReadingSource for CodexHttpSource {
+impl ReadingSource for CodexCliSource {
     fn provider(&self) -> ProviderId {
         ProviderId::Codex
     }
 
     fn fetch(&self) -> Reading {
-        let now = self.clock.now_utc();
-        let observed_at = ObservedAt(now);
+        let observed_at = ObservedAt(self.clock.now_utc());
+        let outcome = self
+            .cli_runner
+            .with_provider_lock(ProviderId::Codex, || self.fetch_via_app_server());
 
-        let credentials = match read_credentials_file(&self.auth_path) {
-            Ok(creds) => creds,
-            Err(err) => return error_reading(observed_at, err, None),
-        };
-
-        if let Some(expires_at) = credentials.expires_at
-            && expires_at <= now
-        {
-            tracing::warn!(
-                %expires_at,
-                "codex JWT expired on disk — skipping HTTP request"
-            );
-            return error_reading(observed_at, FetchError::TokenExpired, None);
-        }
-
-        let auth_header = format!("Bearer {}", credentials.access_token);
-        let mut headers: Vec<(&str, &str)> = vec![
-            ("Authorization", auth_header.as_str()),
-            ("User-Agent", CODEX_USER_AGENT),
-            ("Accept", "application/json"),
-        ];
-        if let Some(ref account_id) = credentials.account_id {
-            headers.push(("ChatGPT-Account-Id", account_id.as_str()));
-        }
-
-        let (status, body) = match get_json_with_status(&self.usage_url, &headers, self.timeout) {
-            Ok(ok) => ok,
-            Err(failure) => {
-                tracing::warn!(error = ?failure.error, status = ?failure.status_code, detail = %failure.detail, "codex fetch failed");
-                return failure.into_reading(ProviderId::Codex, observed_at);
-            }
-        };
-
-        match parse_usage_windows(&body) {
+        match outcome {
             Ok((five_hour, seven_day)) => {
                 tracing::info!(
                     five_hour = ?five_hour.as_ref().map(|w| w.utilization_pct),
                     seven_day = ?seven_day.as_ref().map(|w| w.utilization_pct),
-                    "fetched codex usage"
+                    "fetched codex usage via app-server"
                 );
                 Reading {
                     provider: ProviderId::Codex,
@@ -411,13 +721,13 @@ impl ReadingSource for CodexHttpSource {
                     five_hour,
                     seven_day,
                     error: None,
-                    status_code: Some(status),
+                    status_code: None,
                     retry_after_seconds: None,
                 }
             }
             Err(err) => {
-                tracing::warn!(error = ?err, status, "codex response shape rejected");
-                error_reading(observed_at, err, Some(status))
+                tracing::warn!(error = ?err, "codex app-server usage fetch failed");
+                error_reading(observed_at, err)
             }
         }
     }
@@ -430,228 +740,7 @@ impl ReadingSource for CodexHttpSource {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::http::test_server::{MockResponse, spawn_one_shot};
-    use chrono::{Duration as ChronoDuration, TimeZone};
     use tempfile::tempdir;
-
-    struct FixedClock(DateTime<Utc>);
-    impl Clock for FixedClock {
-        fn now_utc(&self) -> DateTime<Utc> {
-            self.0
-        }
-        fn now_local_hm(&self) -> (u8, u8) {
-            (12, 0)
-        }
-    }
-
-    fn encode_b64url(bytes: &[u8]) -> String {
-        const TABLE: &[u8; 64] =
-            b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
-        let mut out = String::new();
-        for chunk in bytes.chunks(3) {
-            let b0 = chunk[0] as u32;
-            let b1 = if chunk.len() > 1 { chunk[1] as u32 } else { 0 };
-            let b2 = if chunk.len() > 2 { chunk[2] as u32 } else { 0 };
-            let n = (b0 << 16) | (b1 << 8) | b2;
-            out.push(TABLE[((n >> 18) & 0x3f) as usize] as char);
-            out.push(TABLE[((n >> 12) & 0x3f) as usize] as char);
-            if chunk.len() > 1 {
-                out.push(TABLE[((n >> 6) & 0x3f) as usize] as char);
-            }
-            if chunk.len() > 2 {
-                out.push(TABLE[(n & 0x3f) as usize] as char);
-            }
-        }
-        out
-    }
-
-    fn fake_jwt(exp: Option<i64>) -> String {
-        let payload = match exp {
-            Some(ts) => format!(r#"{{"exp":{ts}}}"#),
-            None => "{}".to_string(),
-        };
-        format!(
-            "eyJhbGciOiJub25lIn0.{}.sig",
-            encode_b64url(payload.as_bytes())
-        )
-    }
-
-    fn write_auth(dir: &Path, json: &str) {
-        fs::write(dir.join("auth.json"), json).unwrap();
-    }
-
-    #[test]
-    fn contract_200_maps_both_windows_and_sends_account_header() {
-        let now = Utc.with_ymd_and_hms(2026, 6, 20, 12, 0, 0).unwrap();
-        let tmp = tempdir().unwrap();
-        write_auth(
-            tmp.path(),
-            r#"{"tokens":{"access_token":"opaque-token-not-jwt","account_id":"acct-123"}}"#,
-        );
-
-        let body = r#"{
-            "plan_type": "plus",
-            "rate_limit": {
-                "allowed": true,
-                "primary_window": {"used_percent": 12.5, "reset_at": 1787860125},
-                "secondary_window": {"used_percent": 64.0, "reset_at": 1788272951}
-            }
-        }"#;
-        let (url, captured, handle) = spawn_one_shot(MockResponse::json("200 OK", body));
-
-        let source = CodexHttpSource::from_codex_home(tmp.path().to_path_buf())
-            .with_usage_url(url)
-            .with_clock(Arc::new(FixedClock(now)));
-
-        let reading = source.fetch();
-        handle.join().unwrap();
-
-        assert_eq!(reading.provider, ProviderId::Codex);
-        assert_eq!(reading.error, None);
-        assert_eq!(reading.status_code, Some(200));
-        let fh = reading.five_hour.expect("five_hour");
-        assert_eq!(fh.utilization_pct, 12.5);
-        assert_eq!(fh.resets_at.unwrap().0.timestamp(), 1787860125);
-        let sd = reading.seven_day.expect("seven_day");
-        assert_eq!(sd.utilization_pct, 64.0);
-        assert_eq!(sd.resets_at.unwrap().0.timestamp(), 1788272951);
-
-        let req = captured.lock().unwrap().clone().expect("request captured");
-        assert!(
-            req.headers
-                .contains(&("authorization".into(), "Bearer opaque-token-not-jwt".into()))
-        );
-        assert!(
-            req.headers
-                .contains(&("chatgpt-account-id".into(), "acct-123".into()))
-        );
-        assert!(
-            req.headers
-                .contains(&("user-agent".into(), CODEX_USER_AGENT.into()))
-        );
-    }
-
-    #[test]
-    fn opaque_token_without_account_id_omits_account_header() {
-        let now = Utc.with_ymd_and_hms(2026, 6, 20, 12, 0, 0).unwrap();
-        let tmp = tempdir().unwrap();
-        write_auth(tmp.path(), r#"{"tokens":{"access_token":"opaque-tok"}}"#);
-
-        let body = r#"{"rate_limit":{"primary_window":{"used_percent":0,"reset_at":null}}}"#;
-        let (url, captured, handle) = spawn_one_shot(MockResponse::json("200 OK", body));
-
-        let reading = CodexHttpSource::from_codex_home(tmp.path().to_path_buf())
-            .with_usage_url(url)
-            .with_clock(Arc::new(FixedClock(now)))
-            .fetch();
-        handle.join().unwrap();
-
-        assert_eq!(reading.error, None);
-        assert_eq!(reading.five_hour.unwrap().utilization_pct, 0.0);
-        let req = captured.lock().unwrap().clone().expect("request captured");
-        assert!(!req.headers.iter().any(|(k, _)| k == "chatgpt-account-id"));
-    }
-
-    #[test]
-    fn expired_jwt_skips_http_request() {
-        let now = Utc.with_ymd_and_hms(2026, 6, 20, 12, 0, 0).unwrap();
-        let expired = (now - ChronoDuration::minutes(5)).timestamp();
-        let tmp = tempdir().unwrap();
-        let jwt = fake_jwt(Some(expired));
-        write_auth(
-            tmp.path(),
-            &format!(r#"{{"tokens":{{"access_token":"{jwt}"}}}}"#),
-        );
-
-        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        listener.set_nonblocking(true).unwrap();
-        let url = format!("http://{}/usage", listener.local_addr().unwrap());
-
-        let reading = CodexHttpSource::from_codex_home(tmp.path().to_path_buf())
-            .with_usage_url(url)
-            .with_clock(Arc::new(FixedClock(now)))
-            .fetch();
-
-        assert_eq!(reading.error, Some(FetchError::TokenExpired));
-        assert_eq!(reading.status_code, None);
-        assert!(listener.accept().is_err());
-    }
-
-    #[test]
-    fn contract_403_and_bad_window_and_missing_windows() {
-        let now = Utc.with_ymd_and_hms(2026, 6, 20, 12, 0, 0).unwrap();
-        let tmp = tempdir().unwrap();
-        write_auth(tmp.path(), r#"{"tokens":{"access_token":"tok"}}"#);
-
-        let (url, _, h1) = spawn_one_shot(MockResponse::json("403 Forbidden", "{}"));
-        let r1 = CodexHttpSource::from_codex_home(tmp.path().to_path_buf())
-            .with_usage_url(url)
-            .with_clock(Arc::new(FixedClock(now)))
-            .fetch();
-        h1.join().unwrap();
-        assert_eq!(r1.error, Some(FetchError::TokenExpired));
-        assert_eq!(r1.status_code, Some(403));
-
-        let (url2, _, h2) = spawn_one_shot(MockResponse::json(
-            "200 OK",
-            r#"{"rate_limit":{"primary_window":{"used_percent":"lots"}}}"#,
-        ));
-        let r2 = CodexHttpSource::from_codex_home(tmp.path().to_path_buf())
-            .with_usage_url(url2)
-            .with_clock(Arc::new(FixedClock(now)))
-            .fetch();
-        h2.join().unwrap();
-        assert_eq!(r2.error, Some(FetchError::BadResponse));
-
-        let (url3, _, h3) = spawn_one_shot(MockResponse::json(
-            "200 OK",
-            r#"{"rate_limit":{"primary_window":null,"secondary_window":null}}"#,
-        ));
-        let r3 = CodexHttpSource::from_codex_home(tmp.path().to_path_buf())
-            .with_usage_url(url3)
-            .with_clock(Arc::new(FixedClock(now)))
-            .fetch();
-        h3.join().unwrap();
-        assert_eq!(r3.error, Some(FetchError::NoData));
-
-        let mut resp429 = MockResponse::json("429 Too Many Requests", "{}");
-        resp429.headers.push(("Retry-After".into(), "90".into()));
-        let (url4, _, h4) = spawn_one_shot(resp429);
-        let r4 = CodexHttpSource::from_codex_home(tmp.path().to_path_buf())
-            .with_usage_url(url4)
-            .with_clock(Arc::new(FixedClock(now)))
-            .fetch();
-        h4.join().unwrap();
-        assert_eq!(r4.error, Some(FetchError::RateLimited));
-        assert_eq!(r4.retry_after_seconds, Some(90));
-    }
-
-    #[test]
-    fn missing_or_malformed_auth_returns_no_credentials() {
-        let now = Utc.with_ymd_and_hms(2026, 6, 20, 12, 0, 0).unwrap();
-        let tmp = tempdir().unwrap();
-
-        let missing = CodexHttpSource::from_codex_home(tmp.path().to_path_buf())
-            .with_clock(Arc::new(FixedClock(now)))
-            .fetch();
-        assert_eq!(missing.error, Some(FetchError::NoCredentials));
-
-        write_auth(tmp.path(), "{broken");
-        let broken = CodexHttpSource::from_codex_home(tmp.path().to_path_buf())
-            .with_clock(Arc::new(FixedClock(now)))
-            .fetch();
-        assert_eq!(broken.error, Some(FetchError::NoCredentials));
-    }
-
-    #[test]
-    fn token_expiry_parses_jwt_and_ignores_opaque_tokens() {
-        let ts = Utc.with_ymd_and_hms(2026, 9, 4, 16, 4, 44).unwrap();
-        assert_eq!(token_expiry(&fake_jwt(Some(ts.timestamp()))), Some(ts));
-        assert_eq!(token_expiry(&fake_jwt(None)), None);
-        assert_eq!(token_expiry("not-a-jwt"), None);
-        assert_eq!(token_expiry("a.b.c"), None);
-        assert_eq!(token_expiry(""), None);
-    }
 
     #[test]
     fn default_model_reads_top_level_and_active_profile() {
@@ -700,7 +789,10 @@ command = "python"
         )
         .unwrap();
 
-        let source = CodexHttpSource::from_codex_home(tmp.path().to_path_buf());
+        let source = CodexCliSource::from_codex_home(
+            tmp.path().to_path_buf(),
+            Arc::new(CliRunner::new()),
+        );
         let servers = source.configured_mcp_servers();
         assert_eq!(
             servers,

@@ -17,12 +17,12 @@ pub const QUIET_NUDGE_DIR_NAME: &str = "claudemonitor-nudge";
 
 /// Win32 creation flag preventing a console window from flashing in windowed builds.
 #[cfg(windows)]
-const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+pub(crate) const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
 /// Win32 creation flag starting the primary thread suspended so the child joins its Job Object
 /// before executing a single instruction (prevents a `.cmd` shim from spawning descendants early).
 #[cfg(windows)]
-const CREATE_SUSPENDED: u32 = 0x0000_0004;
+pub(crate) const CREATE_SUSPENDED: u32 = 0x0000_0004;
 
 /// Toolhelp snapshot flag requesting all threads so we can resume a suspended child's primary thread.
 #[cfg(windows)]
@@ -39,7 +39,7 @@ const DEFAULT_PATHEXT: &str = ".COM;.EXE;.BAT;.CMD";
 const RUNNABLE_EXTENSIONS: [&str; 4] = [".com", ".exe", ".bat", ".cmd"];
 
 /// Longest wait for a killed process to end, and for the last output after a process ended.
-const CLEANUP_LIMIT: Duration = Duration::from_secs(5);
+pub(crate) const CLEANUP_LIMIT: Duration = Duration::from_secs(5);
 
 /// Result of running one provider CLI subprocess.
 #[derive(Debug, Clone, PartialEq)]
@@ -165,7 +165,7 @@ fn collect_output(chunks: &Receiver<Vec<u8>>, deadline: Instant) -> String {
 
 /// RAII wrapper around a Windows Job Object configured with `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`.
 #[cfg(windows)]
-struct JobObjectGuard {
+pub(crate) struct JobObjectGuard {
     handle: windows::Win32::Foundation::HANDLE,
 }
 
@@ -202,7 +202,7 @@ unsafe extern "system" {
 
 /// Resume every suspended thread belonging to `pid` after it has been assigned to its Job Object.
 #[cfg(windows)]
-fn resume_process_threads(pid: u32) -> std::io::Result<()> {
+pub(crate) fn resume_process_threads(pid: u32) -> std::io::Result<()> {
     use windows::Win32::Foundation::{CloseHandle, HANDLE};
 
     let snap = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0) };
@@ -265,7 +265,7 @@ fn resume_process_threads(pid: u32) -> std::io::Result<()> {
 #[cfg(windows)]
 impl JobObjectGuard {
     /// Create a Job Object whose entire process tree is killed when the handle closes.
-    fn create_kill_on_close() -> Option<Self> {
+    pub(crate) fn create_kill_on_close() -> Option<Self> {
         use std::ptr;
         use windows::Win32::Foundation::HANDLE;
         use windows::Win32::System::JobObjects::JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
@@ -314,7 +314,7 @@ impl JobObjectGuard {
     }
 
     /// Assign a spawned child process to this Job Object so all descendants belong to it.
-    fn assign_child(&self, child: &Child) -> bool {
+    pub(crate) fn assign_child(&self, child: &Child) -> bool {
         use std::os::windows::io::AsRawHandle;
         use windows::Win32::Foundation::HANDLE;
         use windows::Win32::System::JobObjects::AssignProcessToJobObject;
@@ -332,7 +332,7 @@ impl JobObjectGuard {
     /// Immediately terminate every process in this Job Object (including `.cmd` grandchildren).
     ///
     /// Reports whether Windows did it.
-    fn terminate(&self) -> bool {
+    pub(crate) fn terminate(&self) -> bool {
         use windows::Win32::System::JobObjects::TerminateJobObject;
         let result = unsafe { TerminateJobObject(self.handle, 1) };
         if let Err(err) = &result {
@@ -354,7 +354,7 @@ impl Drop for JobObjectGuard {
 
 /// Wait for `child` up to `timeout`, returning `true` if the child exited before the deadline.
 #[cfg(windows)]
-fn wait_for_child_with_timeout(child: &Child, timeout: Duration) -> bool {
+pub(crate) fn wait_for_child_with_timeout(child: &Child, timeout: Duration) -> bool {
     use std::os::windows::io::AsRawHandle;
     use windows::Win32::Foundation::{HANDLE, WAIT_TIMEOUT};
     use windows::Win32::System::Threading::WaitForSingleObject;
@@ -412,7 +412,7 @@ fn taskkill_process_tree(child: &Child) {
 
 /// Stop a timed-out `child` and everything it started, waiting only a bounded time for its end.
 #[cfg(windows)]
-fn kill_process_tree(child: &mut Child, job: Option<&JobObjectGuard>) {
+pub(crate) fn kill_process_tree(child: &mut Child, job: Option<&JobObjectGuard>) {
     if !job.is_some_and(JobObjectGuard::terminate) {
         taskkill_process_tree(child);
     }

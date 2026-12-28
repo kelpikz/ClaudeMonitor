@@ -87,6 +87,7 @@ impl LiveEffectExecutor {
     pub fn new(
         clock: Arc<dyn Clock>,
         registry: Arc<ProviderRegistry>,
+        cli_runner: Arc<CliRunner>,
         config_store: ConfigStore,
         allowance_store: Arc<AllowanceHistoryStore>,
         session_store: Arc<SessionHistoryStore>,
@@ -113,7 +114,7 @@ impl LiveEffectExecutor {
         Self {
             clock,
             registry: Arc::clone(&registry),
-            cli_runner: Arc::new(CliRunner::new()),
+            cli_runner,
             allowance_store,
             session_store,
             log_roots: LogRoots::discover_default(),
@@ -149,11 +150,15 @@ impl LiveEffectExecutor {
             inbox.send(failure(String::new()));
             return;
         };
+        let ticket = self.running_nudges.begin();
         let name = format!("fetch-{}", provider.key());
         spawn_reporting(
             |body| spawn_thread(name, body),
             inbox,
-            move || Msg::Fetched(source.fetch()),
+            move || {
+                let _ticket = ticket;
+                Msg::Fetched(source.fetch())
+            },
             failure,
         );
     }
