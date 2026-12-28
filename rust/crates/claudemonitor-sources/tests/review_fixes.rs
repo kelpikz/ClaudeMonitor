@@ -620,8 +620,8 @@ fn an_empty_window_object_is_an_absent_window() {
         Err(FetchError::NoData)
     );
 
-    let (primary, secondary) = codex::parse_usage_windows(
-        &json!({"rate_limit": {"primary_window": {"used_percent": 3}, "secondary_window": {}}}),
+    let (primary, secondary) = codex::parse_app_server_rate_limits(
+        &json!({"rateLimits": {"primary": {"usedPercent": 3}, "secondary": {}}}),
     )
     .unwrap();
     assert_eq!(primary.unwrap().utilization_pct, 3.0);
@@ -631,8 +631,8 @@ fn an_empty_window_object_is_an_absent_window() {
 #[test]
 fn codex_accepts_a_numeric_string_percentage() {
     let parse = |percent: &str| {
-        codex::parse_usage_windows(
-            &json!({"rate_limit": {"primary_window": {"used_percent": percent}}}),
+        codex::parse_app_server_rate_limits(
+            &json!({"rateLimits": {"primary": {"usedPercent": percent}}}),
         )
     };
     assert_eq!(parse("42.5").unwrap().0.unwrap().utilization_pct, 42.5);

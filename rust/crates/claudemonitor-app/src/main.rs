@@ -18,7 +18,7 @@ use claudemonitor_core::time::{Clock, SystemClock};
 use claudemonitor_sources::allowance_store::default_allowance_db_path;
 use claudemonitor_sources::session_store::default_session_db_path;
 use claudemonitor_sources::{
-    AllowanceHistoryStore, ConfigStore, ProviderRegistry, SessionHistoryStore,
+    AllowanceHistoryStore, CliRunner, ConfigStore, ProviderRegistry, SessionHistoryStore,
 };
 use claudemonitor_win::dpi::enable_per_monitor_dpi_awareness;
 use claudemonitor_win::platform::{AutostartManager, SingleInstanceGuard, set_app_user_model_id};
@@ -81,7 +81,8 @@ fn main() {
     let config = config_store.load_or_seed();
     let allowance_store = Arc::new(AllowanceHistoryStore::new(default_allowance_db_path()));
     let session_store = Arc::new(SessionHistoryStore::new(default_session_db_path()));
-    let registry = Arc::new(ProviderRegistry::with_defaults());
+    let cli_runner = Arc::new(CliRunner::new());
+    let registry = Arc::new(ProviderRegistry::with_cli_runner(Arc::clone(&cli_runner)));
     let clock: Arc<dyn Clock> = Arc::new(SystemClock);
 
     // `invoke_from_event_loop` refuses every call until a backend exists.
@@ -95,6 +96,7 @@ fn main() {
     let executor = LiveEffectExecutor::new(
         Arc::clone(&clock),
         registry,
+        cli_runner,
         config_store,
         allowance_store,
         session_store,

@@ -1,35 +1,49 @@
-//! Claude OAuth usage source reading `~/.claude/.credentials.json` and Anthropic's usage endpoint.
+//! Claude CLI usage source using the Claude Code stream-json control protocol
+//! (`initialize` + `get_usage` with `skip_behaviors: true`), matching T3 Code.
 
-use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use chrono::{DateTime, Utc};
 use claudemonitor_core::models::{FetchError, ProviderId, Reading, UsageWindow};
 use claudemonitor_core::time::{Clock, ObservedAt, ResetsAt, SystemClock};
-use serde_json::Value;
+use serde_json::{Value, json};
 
-use crate::http::{DEFAULT_REQUEST_TIMEOUT, get_json_with_status};
+use crate::cli_runner::CliRunner;
+use crate::cli_session::{EnvChange, JsonLineSession, SessionError};
 use crate::source::ReadingSource;
 
-/// Anthropic OAuth usage endpoint URL.
-pub const CLAUDE_USAGE_URL: &str = "https://api.anthropic.com/api/oauth/usage";
+/// Default Claude CLI executable name.
+pub const DEFAULT_CLAUDE_PROGRAM: &str = "claude";
 
-/// Required `anthropic-beta` header for the OAuth usage endpoint.
-pub const CLAUDE_OAUTH_BETA_HEADER: &str = "oauth-2025-04-20";
+/// Default end-to-end timeout for a Claude CLI usage probe (matches T3 Code's probe budget).
+pub const DEFAULT_CLAUDE_TIMEOUT: Duration = Duration::from_secs(20);
 
-/// Parsed Claude OAuth credentials from `.credentials.json`.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ClaudeCredentials {
-    pub access_token: String,
-    pub expires_at: Option<DateTime<Utc>>,
-}
+/// Request ID used for the `initialize` control request.
+const INIT_REQUEST_ID: &str = "cm-init";
 
-/// Return the default Claude credentials file path (`~/.claude/.credentials.json`).
-pub fn default_credentials_path() -> PathBuf {
-    user_home_dir().join(".claude").join(".credentials.json")
-}
+/// Request ID used for the `get_usage` control request.
+const USAGE_REQUEST_ID: &str = "cm-usage";
+
+/// Inline `--settings` JSON disabling all hooks so polling never fires `SessionStart` hooks.
+const DISABLE_HOOKS_SETTINGS_JSON: &str = r#"{"disableAllHooks":true}"#;
+
+/// Host Claude session variables stripped so a probe never joins a parent Claude session.
+const CLAUDE_HOST_SESSION_VARS: &[&str] = &[
+    "CLAUDECODE",
+    "CLAUDE_CODE_SESSION_ID",
+    "CLAUDE_CODE_HOST_SESSION_ID",
+    "CLAUDE_CODE_CHILD_SESSION",
+    "CLAUDE_CODE_SESSION_ATTENDED",
+    "CLAUDE_CODE_MESSAGING_SOCKET",
+    "CLAUDE_CODE_MESSAGING_TOKEN",
+    "CLAUDE_CODE_EXECPATH",
+    "CLAUDE_CODE_DESKTOP_APP_VERSION",
+    "CLAUDE_EFFORT",
+    "CLAUDE_PID",
+    "CLAUDE_AGENT_SDK_VERSION",
+];
 
 /// Resolve the current user's home directory on Windows and Unix.
 pub(crate) fn user_home_dir() -> PathBuf {
@@ -39,54 +53,209 @@ pub(crate) fn user_home_dir() -> PathBuf {
         .unwrap_or_else(|| PathBuf::from("."))
 }
 
-/// Parse an optional Unix-millisecond JSON value into a UTC timestamp.
-fn parse_millis_timestamp(value: &Value) -> Option<DateTime<Utc>> {
-    if let Some(ms) = value.as_i64() {
-        return DateTime::from_timestamp_millis(ms);
+/// Return all default administrator `managed-mcp.json` paths for the current OS.
+pub fn default_managed_mcp_paths() -> Vec<PathBuf> {
+    #[cfg(windows)]
+    {
+        vec![
+            PathBuf::from(r"C:\Program Files\ClaudeCode\managed-mcp.json"),
+            PathBuf::from(r"C:\ProgramData\ClaudeCode\managed-mcp.json"),
+        ]
     }
-    let ms_f64 = value.as_f64()?;
-    if !ms_f64.is_finite() {
-        return None;
+    #[cfg(target_os = "macos")]
+    {
+        vec![PathBuf::from(
+            "/Library/Application Support/ClaudeCode/managed-mcp.json",
+        )]
     }
-    DateTime::from_timestamp_millis(ms_f64.trunc() as i64)
+    #[cfg(all(not(windows), not(target_os = "macos")))]
+    {
+        vec![PathBuf::from("/etc/claude-code/managed-mcp.json")]
+    }
 }
 
-/// Parse Claude credentials JSON into an access token and optional UTC expiry.
-pub fn parse_credentials(payload: &Value) -> Option<ClaudeCredentials> {
-    let oauth = payload.get("claudeAiOauth")?.as_object()?;
-    let access_token = oauth.get("accessToken")?.as_str()?.trim();
-    if access_token.is_empty() {
-        return None;
-    }
+/// Return the primary administrator `managed-mcp.json` path for the current OS.
+pub fn default_managed_mcp_path() -> PathBuf {
+    default_managed_mcp_paths()
+        .into_iter()
+        .next()
+        .unwrap_or_default()
+}
 
-    let expires_at = match oauth.get("expiresAt") {
-        None | Some(Value::Null) => None,
-        Some(raw) => Some(parse_millis_timestamp(raw)?),
+/// Return true when an administrator `managed-mcp.json` exists at `path`.
+///
+/// Claude Code forbids `--strict-mcp-config` when `managed-mcp.json` is present.
+pub fn has_managed_mcp_config(path: &Path) -> bool {
+    path.is_file()
+}
+
+/// Return true when any candidate administrator `managed-mcp.json` path exists.
+pub fn has_any_managed_mcp_config(paths: &[PathBuf]) -> bool {
+    paths.iter().any(|path| has_managed_mcp_config(path))
+}
+
+/// Build the lean Claude CLI argv for a stream-json control-protocol usage probe.
+///
+/// Never passes `--bare` (which disables OAuth). Omits `--strict-mcp-config` when
+/// `has_managed_mcp` is true, matching T3 Code's `ClaudeProvider.ts`.
+pub fn claude_probe_args(has_managed_mcp: bool) -> Vec<String> {
+    let mut args = vec![
+        "-p".to_string(),
+        "--input-format".to_string(),
+        "stream-json".to_string(),
+        "--output-format".to_string(),
+        "stream-json".to_string(),
+        "--verbose".to_string(),
+        "--no-session-persistence".to_string(),
+        "--tools=".to_string(),
+        "--setting-sources=".to_string(),
+        "--settings".to_string(),
+        DISABLE_HOOKS_SETTINGS_JSON.to_string(),
+    ];
+    if !has_managed_mcp {
+        args.push("--strict-mcp-config".to_string());
+    }
+    args
+}
+
+/// Build the environment overrides applied to Claude CLI probes, matching T3 Code.
+pub fn claude_probe_env_changes() -> Vec<EnvChange> {
+    let mut changes = vec![
+        EnvChange::Set("ENABLE_CLAUDEAI_MCP_SERVERS".to_string(), "false".to_string()),
+        EnvChange::Set("CLAUDE_CODE_AUTO_CONNECT_IDE".to_string(), "0".to_string()),
+        EnvChange::Set(
+            "CLAUDE_CODE_IDE_SKIP_AUTO_INSTALL".to_string(),
+            "1".to_string(),
+        ),
+        // Avoids a Windows `tasklist | findstr` process tree on every refresh.
+        EnvChange::Remove("FORCE_CODE_TERMINAL".to_string()),
+        EnvChange::Remove("ELECTRON_RUN_AS_NODE".to_string()),
+    ];
+    for var in CLAUDE_HOST_SESSION_VARS {
+        changes.push(EnvChange::Remove((*var).to_string()));
+    }
+    changes
+}
+
+/// Build the `initialize` control request payload sent on stdin.
+pub fn initialize_request_json(request_id: &str) -> Value {
+    json!({
+        "type": "control_request",
+        "request_id": request_id,
+        "request": {
+            "subtype": "initialize"
+        }
+    })
+}
+
+/// Build the `get_usage` control request payload with `skip_behaviors: true`.
+pub fn get_usage_request_json(request_id: &str) -> Value {
+    json!({
+        "type": "control_request",
+        "request_id": request_id,
+        "request": {
+            "subtype": "get_usage",
+            "skip_behaviors": true
+        }
+    })
+}
+
+/// Return true if `msg` is a `control_response` matching `request_id`.
+pub fn is_control_response_for(msg: &Value, request_id: &str) -> bool {
+    msg.get("type").and_then(Value::as_str) == Some("control_response")
+        && msg
+            .get("response")
+            .and_then(|resp| resp.get("request_id"))
+            .and_then(Value::as_str)
+            == Some(request_id)
+}
+
+/// Extract the payload from a `control_response` message, or its error text on failure.
+pub fn extract_control_response(msg: &Value) -> Result<&Value, String> {
+    let resp = msg
+        .get("response")
+        .and_then(Value::as_object)
+        .ok_or_else(|| "missing control_response.response object".to_string())?;
+    let subtype = resp.get("subtype").and_then(Value::as_str).unwrap_or("");
+    if subtype == "success" {
+        resp.get("response")
+            .ok_or_else(|| "missing success response payload".to_string())
+    } else {
+        let err = resp
+            .get("error")
+            .and_then(Value::as_str)
+            .unwrap_or("control request failed");
+        Err(err.to_string())
+    }
+}
+
+/// Return whether Claude's `initialize` account object explicitly proves unauthenticated state.
+///
+/// Mirrors T3 Code's `claudeAuthStatus`: only first-party `tokenSource: "none"` with no
+/// `apiKeySource`, `email`, or `subscriptionType` disproves authentication.
+pub fn is_claude_unauthenticated(account: Option<&Value>) -> bool {
+    let Some(obj) = account.and_then(Value::as_object) else {
+        return false;
     };
+    let api_provider = obj.get("apiProvider").and_then(Value::as_str);
+    if api_provider.is_some_and(|provider| provider != "firstParty") {
+        return false;
+    }
+    let token_source = obj.get("tokenSource").and_then(Value::as_str);
+    if token_source != Some("none") {
+        return false;
+    }
+    let has_api_key = obj
+        .get("apiKeySource")
+        .and_then(Value::as_str)
+        .is_some_and(|src| !src.is_empty() && src != "none");
+    let has_email = obj
+        .get("email")
+        .and_then(Value::as_str)
+        .is_some_and(|s| !s.trim().is_empty());
+    let has_subscription = obj
+        .get("subscriptionType")
+        .and_then(Value::as_str)
+        .is_some_and(|s| !s.trim().is_empty());
 
-    Some(ClaudeCredentials {
-        access_token: access_token.to_string(),
-        expires_at,
-    })
+    !(has_api_key || has_email || has_subscription)
 }
 
-/// Read and parse Claude credentials from disk, returning `NoCredentials` if unavailable.
-fn read_credentials_file(path: &Path) -> Result<ClaudeCredentials, FetchError> {
-    let raw = fs::read_to_string(path).map_err(|err| {
-        tracing::warn!(path = %path.display(), error = %err, "claude credentials unavailable");
-        FetchError::NoCredentials
-    })?;
-    let payload: Value = serde_json::from_str(&raw).map_err(|err| {
-        tracing::warn!(path = %path.display(), error = %err, "claude credentials JSON invalid");
-        FetchError::NoCredentials
-    })?;
-    parse_credentials(&payload).ok_or_else(|| {
-        tracing::warn!(path = %path.display(), "claude credentials missing accessToken");
-        FetchError::NoCredentials
-    })
+/// Parse an optional RFC3339 `resets_at` timestamp field.
+fn parse_resets_at(raw: Option<&Value>) -> Result<Option<ResetsAt>, FetchError> {
+    match raw {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::String(s)) => {
+            let parsed = DateTime::parse_from_rfc3339(s).map_err(|_| FetchError::BadResponse)?;
+            Ok(Some(ResetsAt(parsed.with_timezone(&Utc))))
+        }
+        Some(_) => Err(FetchError::BadResponse),
+    }
 }
 
-/// Parse one Anthropic allowance window object (`utilization`, optional RFC3339 `resets_at`).
+/// Extract a finite utilization percentage, preferring `utilization_precise` over `utilization`.
+fn read_utilization_pct(
+    obj: &serde_json::Map<String, Value>,
+    precise_key: &str,
+    coarse_key: &str,
+) -> Result<f64, FetchError> {
+    if let Some(val) = obj.get(precise_key)
+        && !val.is_null()
+    {
+        return val
+            .as_f64()
+            .filter(|v| v.is_finite())
+            .map(|v| v.clamp(0.0, 100.0))
+            .ok_or(FetchError::BadResponse);
+    }
+    obj.get(coarse_key)
+        .and_then(Value::as_f64)
+        .filter(|v| v.is_finite())
+        .map(|v| v.clamp(0.0, 100.0))
+        .ok_or(FetchError::BadResponse)
+}
+
+/// Parse one Claude allowance window object (`utilization` / `utilization_precise`, `resets_at`).
 ///
 /// A null or empty object means the account has no such window.
 fn parse_window(raw: &Value) -> Result<Option<UsageWindow>, FetchError> {
@@ -97,43 +266,65 @@ fn parse_window(raw: &Value) -> Result<Option<UsageWindow>, FetchError> {
     if obj.is_empty() {
         return Ok(None);
     }
-    let utilization_pct = obj
-        .get("utilization")
-        .and_then(Value::as_f64)
-        .filter(|v| v.is_finite())
-        .ok_or(FetchError::BadResponse)?;
-
-    let resets_at = match obj.get("resets_at") {
-        None | Some(Value::Null) => None,
-        Some(Value::String(s)) => {
-            let parsed = DateTime::parse_from_rfc3339(s).map_err(|_| FetchError::BadResponse)?;
-            Some(ResetsAt(parsed.with_timezone(&Utc)))
-        }
-        Some(_) => return Err(FetchError::BadResponse),
-    };
-
+    let utilization_pct = read_utilization_pct(obj, "utilization_precise", "utilization")?;
+    let resets_at = parse_resets_at(obj.get("resets_at"))?;
     Ok(Some(UsageWindow {
         utilization_pct,
         resets_at,
     }))
 }
 
-/// Parse Anthropic's usage response JSON into `(five_hour, seven_day)` windows.
+/// Fallback parser reading `rate_limits.limits` entries (`kind == "session"` / `"weekly_all"`).
+fn parse_limits_array(
+    limits: &[Value],
+) -> Result<(Option<UsageWindow>, Option<UsageWindow>), FetchError> {
+    let mut five_hour = None;
+    let mut seven_day = None;
+
+    for entry in limits {
+        let Some(obj) = entry.as_object() else {
+            continue;
+        };
+        let kind = obj.get("kind").and_then(Value::as_str).unwrap_or("");
+        let target = match kind {
+            "session" => &mut five_hour,
+            "weekly_all" => &mut seven_day,
+            _ => continue,
+        };
+        let utilization_pct = read_utilization_pct(obj, "percent_precise", "percent")?;
+        let resets_at = parse_resets_at(obj.get("resets_at"))?;
+        *target = Some(UsageWindow {
+            utilization_pct,
+            resets_at,
+        });
+    }
+
+    Ok((five_hour, seven_day))
+}
+
+/// Parse a Claude `rate_limits` JSON object into `(five_hour, seven_day)` windows.
 ///
-/// Missing both windows returns `Err(FetchError::NoData)`; malformed shapes or
-/// non-numeric utilizations return `Err(FetchError::BadResponse)`.
+/// Checks `five_hour` and `seven_day` first (matching T3 Code), falling back to the
+/// `limits` array (`session` / `weekly_all`) if both top-level keys are absent.
 pub fn parse_usage_windows(
     body: &Value,
 ) -> Result<(Option<UsageWindow>, Option<UsageWindow>), FetchError> {
     let obj = body.as_object().ok_or(FetchError::BadResponse)?;
-    let five_hour = match obj.get("five_hour") {
+    let mut five_hour = match obj.get("five_hour") {
         Some(val) => parse_window(val)?,
         None => None,
     };
-    let seven_day = match obj.get("seven_day") {
+    let mut seven_day = match obj.get("seven_day") {
         Some(val) => parse_window(val)?,
         None => None,
     };
+
+    if five_hour.is_none()
+        && seven_day.is_none()
+        && let Some(limits) = obj.get("limits").and_then(Value::as_array)
+    {
+        (five_hour, seven_day) = parse_limits_array(limits)?;
+    }
 
     if five_hour.is_none() && seven_day.is_none() {
         return Err(FetchError::NoData);
@@ -141,53 +332,135 @@ pub fn parse_usage_windows(
     Ok((five_hour, seven_day))
 }
 
-/// Build an error [`Reading`] for Claude with optional status code.
-fn error_reading(observed_at: ObservedAt, error: FetchError, status_code: Option<u16>) -> Reading {
+/// Parse the `response` payload of Claude's `get_usage` control response.
+pub fn parse_get_usage_response(
+    payload: &Value,
+) -> Result<(Option<UsageWindow>, Option<UsageWindow>), FetchError> {
+    let obj = payload.as_object().ok_or(FetchError::BadResponse)?;
+    let available = obj
+        .get("rate_limits_available")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    if !available {
+        return Err(FetchError::NoData);
+    }
+    match obj.get("rate_limits") {
+        None | Some(Value::Null) => Err(FetchError::NoData),
+        Some(rate_limits) => parse_usage_windows(rate_limits),
+    }
+}
+
+/// Classify a Claude CLI control error or stderr diagnostic into a [`FetchError`].
+pub fn classify_claude_error(detail: &str) -> FetchError {
+    let lower = detail.to_ascii_lowercase();
+    if lower.contains("429")
+        || lower.contains("too many requests")
+        || lower.contains("rate limit exceeded")
+        || lower.contains("rate_limit_exceeded")
+        || lower.contains("rate limited")
+        || lower.contains("rate-limited")
+    {
+        return FetchError::RateLimited;
+    }
+    if lower.contains("not logged in")
+        || lower.contains("not signed in")
+        || lower.contains("claude auth login")
+        || lower.contains("claude /login")
+        || lower.contains("no credentials")
+    {
+        return FetchError::NoCredentials;
+    }
+    if lower.contains("401")
+        || lower.contains("403")
+        || lower.contains("unauthorized")
+        || lower.contains("token expired")
+        || lower.contains("expired")
+        || lower.contains("invalid_grant")
+    {
+        return FetchError::TokenExpired;
+    }
+    if lower.contains("timed out") || lower.contains("timeout") {
+        return FetchError::Timeout;
+    }
+    if lower.contains("econnrefused")
+        || lower.contains("enotfound")
+        || lower.contains("econnreset")
+        || lower.contains("network")
+        || lower.contains("offline")
+        || lower.contains("dns")
+    {
+        return FetchError::Offline;
+    }
+    FetchError::Unknown
+}
+
+/// Map a [`SessionError`] from the Claude CLI subprocess onto [`FetchError`].
+fn classify_session_error(err: &SessionError) -> FetchError {
+    match err {
+        SessionError::Timeout => FetchError::Timeout,
+        SessionError::TooManyStrayLines | SessionError::InvalidProtocol(_) => {
+            FetchError::BadResponse
+        }
+        SessionError::ProcessExited { stderr_tail, .. } => {
+            if stderr_tail.is_empty() {
+                FetchError::Unknown
+            } else {
+                classify_claude_error(stderr_tail)
+            }
+        }
+        SessionError::SpawnFailed(_) | SessionError::WriteFailed(_) => FetchError::Unknown,
+    }
+}
+
+/// Build an error [`Reading`] for Claude.
+fn error_reading(observed_at: ObservedAt, error: FetchError) -> Reading {
     Reading {
         provider: ProviderId::Claude,
         observed_at,
         five_hour: None,
         seven_day: None,
         error: Some(error),
-        status_code,
+        status_code: None,
         retry_after_seconds: None,
     }
 }
 
-/// Usage source for Anthropic Claude OAuth accounts.
-pub struct ClaudeOAuthSource {
-    credentials_path: PathBuf,
-    usage_url: String,
+/// Usage source for Anthropic Claude backed by the Claude CLI stream-json control protocol.
+pub struct ClaudeCliSource {
+    program: String,
     timeout: Duration,
     clock: Arc<dyn Clock>,
+    cli_runner: Arc<CliRunner>,
+    managed_mcp_paths: Vec<PathBuf>,
     default_model_override: Option<String>,
 }
 
-impl Default for ClaudeOAuthSource {
+impl Default for ClaudeCliSource {
     fn default() -> Self {
-        Self::new(default_credentials_path())
+        Self::new(Arc::new(CliRunner::new()))
     }
 }
 
-impl ClaudeOAuthSource {
-    /// Create a Claude usage source pointing at `credentials_path` and the production URL.
-    pub fn new(credentials_path: PathBuf) -> Self {
+impl ClaudeCliSource {
+    /// Create a Claude CLI usage source sharing `cli_runner`'s per-provider lock.
+    pub fn new(cli_runner: Arc<CliRunner>) -> Self {
         Self {
-            credentials_path,
-            usage_url: CLAUDE_USAGE_URL.to_string(),
-            timeout: DEFAULT_REQUEST_TIMEOUT,
+            program: DEFAULT_CLAUDE_PROGRAM.to_string(),
+            timeout: DEFAULT_CLAUDE_TIMEOUT,
             clock: Arc::new(SystemClock),
+            cli_runner,
+            managed_mcp_paths: default_managed_mcp_paths(),
             default_model_override: None,
         }
     }
 
-    /// Override the usage endpoint URL (used by contract tests).
-    pub fn with_usage_url(mut self, url: impl Into<String>) -> Self {
-        self.usage_url = url.into();
+    /// Override the Claude executable path/name (used by tests).
+    pub fn with_program(mut self, program: impl Into<String>) -> Self {
+        self.program = program.into();
         self
     }
 
-    /// Override the HTTP request timeout.
+    /// Override the end-to-end probe timeout.
     pub fn with_timeout(mut self, timeout: Duration) -> Self {
         self.timeout = timeout;
         self
@@ -199,62 +472,104 @@ impl ClaudeOAuthSource {
         self
     }
 
+    /// Override the `managed-mcp.json` probe path (used by tests).
+    pub fn with_managed_mcp_path(mut self, path: PathBuf) -> Self {
+        self.managed_mcp_paths = vec![path];
+        self
+    }
+
     /// Override `ANTHROPIC_MODEL` reading for deterministic tests.
     pub fn with_default_model_env(mut self, value: Option<String>) -> Self {
         self.default_model_override = Some(value.unwrap_or_default());
         self
     }
 
-    /// Return the configured credentials file path.
-    pub fn credentials_path(&self) -> &Path {
-        &self.credentials_path
+    /// Execute the `initialize` + `get_usage` control exchange against the Claude CLI.
+    fn fetch_via_cli(&self) -> Result<(Option<UsageWindow>, Option<UsageWindow>), FetchError> {
+        let deadline = Instant::now() + self.timeout;
+        let args = claude_probe_args(has_any_managed_mcp_config(&self.managed_mcp_paths));
+        let env_changes = claude_probe_env_changes();
+
+        let mut session = JsonLineSession::spawn(&self.program, &args, &env_changes).map_err(|err| {
+            tracing::warn!(program = %self.program, error = %err, "claude CLI spawn failed");
+            classify_session_error(&err)
+        })?;
+
+        let result = self.run_control_exchange(&mut session, deadline);
+        session.close();
+        result
+    }
+
+    /// Send `initialize`, verify auth status, then send `get_usage` and parse rate limits.
+    fn run_control_exchange(
+        &self,
+        session: &mut JsonLineSession,
+        deadline: Instant,
+    ) -> Result<(Option<UsageWindow>, Option<UsageWindow>), FetchError> {
+        session
+            .send_json(&initialize_request_json(INIT_REQUEST_ID))
+            .map_err(|err| {
+                tracing::warn!(error = %err, "claude initialize write failed");
+                classify_session_error(&err)
+            })?;
+
+        let init_msg = session
+            .recv_json_until(deadline, |msg| is_control_response_for(msg, INIT_REQUEST_ID))
+            .map_err(|err| {
+                tracing::warn!(error = %err, "claude initialize response failed");
+                classify_session_error(&err)
+            })?;
+
+        let init_payload = extract_control_response(&init_msg).map_err(|detail| {
+            tracing::warn!(%detail, "claude initialize control error");
+            classify_claude_error(&detail)
+        })?;
+
+        if is_claude_unauthenticated(init_payload.get("account")) {
+            tracing::warn!("claude CLI reported unauthenticated account");
+            return Err(FetchError::NoCredentials);
+        }
+
+        session
+            .send_json(&get_usage_request_json(USAGE_REQUEST_ID))
+            .map_err(|err| {
+                tracing::warn!(error = %err, "claude get_usage write failed");
+                classify_session_error(&err)
+            })?;
+
+        let usage_msg = session
+            .recv_json_until(deadline, |msg| is_control_response_for(msg, USAGE_REQUEST_ID))
+            .map_err(|err| {
+                tracing::warn!(error = %err, "claude get_usage response failed");
+                classify_session_error(&err)
+            })?;
+
+        let usage_payload = extract_control_response(&usage_msg).map_err(|detail| {
+            tracing::warn!(%detail, "claude get_usage control error");
+            classify_claude_error(&detail)
+        })?;
+
+        parse_get_usage_response(usage_payload)
     }
 }
 
-impl ReadingSource for ClaudeOAuthSource {
+impl ReadingSource for ClaudeCliSource {
     fn provider(&self) -> ProviderId {
         ProviderId::Claude
     }
 
     fn fetch(&self) -> Reading {
-        let now = self.clock.now_utc();
-        let observed_at = ObservedAt(now);
+        let observed_at = ObservedAt(self.clock.now_utc());
+        let outcome = self
+            .cli_runner
+            .with_provider_lock(ProviderId::Claude, || self.fetch_via_cli());
 
-        let credentials = match read_credentials_file(&self.credentials_path) {
-            Ok(creds) => creds,
-            Err(err) => return error_reading(observed_at, err, None),
-        };
-
-        if let Some(expires_at) = credentials.expires_at
-            && expires_at <= now
-        {
-            tracing::warn!(
-                %expires_at,
-                "claude token expired on disk — skipping HTTP request"
-            );
-            return error_reading(observed_at, FetchError::TokenExpired, None);
-        }
-
-        let auth_header = format!("Bearer {}", credentials.access_token);
-        let headers = [
-            ("Authorization", auth_header.as_str()),
-            ("anthropic-beta", CLAUDE_OAUTH_BETA_HEADER),
-        ];
-
-        let (status, body) = match get_json_with_status(&self.usage_url, &headers, self.timeout) {
-            Ok(ok) => ok,
-            Err(failure) => {
-                tracing::warn!(error = ?failure.error, status = ?failure.status_code, detail = %failure.detail, "claude fetch failed");
-                return failure.into_reading(ProviderId::Claude, observed_at);
-            }
-        };
-
-        match parse_usage_windows(&body) {
+        match outcome {
             Ok((five_hour, seven_day)) => {
                 tracing::info!(
                     five_hour = ?five_hour.as_ref().map(|w| w.utilization_pct),
                     seven_day = ?seven_day.as_ref().map(|w| w.utilization_pct),
-                    "fetched claude usage"
+                    "fetched claude usage via CLI control protocol"
                 );
                 Reading {
                     provider: ProviderId::Claude,
@@ -262,13 +577,13 @@ impl ReadingSource for ClaudeOAuthSource {
                     five_hour,
                     seven_day,
                     error: None,
-                    status_code: Some(status),
+                    status_code: None,
                     retry_after_seconds: None,
                 }
             }
             Err(err) => {
-                tracing::warn!(error = ?err, status, "claude response shape rejected");
-                error_reading(observed_at, err, Some(status))
+                tracing::warn!(error = ?err, "claude CLI usage fetch failed");
+                error_reading(observed_at, err)
             }
         }
     }
@@ -287,226 +602,14 @@ impl ReadingSource for ClaudeOAuthSource {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::http::test_server::{MockResponse, spawn_one_shot};
-    use chrono::{Duration as ChronoDuration, TimeZone};
-    use tempfile::tempdir;
-
-    struct FixedClock(DateTime<Utc>);
-    impl Clock for FixedClock {
-        fn now_utc(&self) -> DateTime<Utc> {
-            self.0
-        }
-        fn now_local_hm(&self) -> (u8, u8) {
-            (12, 0)
-        }
-    }
-
-    fn write_creds(dir: &Path, json: &str) -> PathBuf {
-        let path = dir.join(".credentials.json");
-        fs::write(&path, json).unwrap();
-        path
-    }
-
-    fn valid_creds_json(expires_at_ms: Option<i64>) -> String {
-        match expires_at_ms {
-            Some(ms) => {
-                format!(r#"{{"claudeAiOauth":{{"accessToken":"sk-ant-test","expiresAt":{ms}}}}}"#)
-            }
-            None => r#"{"claudeAiOauth":{"accessToken":"sk-ant-test"}}"#.to_string(),
-        }
-    }
-
-    #[test]
-    fn contract_200_maps_both_windows_and_sends_required_headers() {
-        let now = Utc.with_ymd_and_hms(2026, 6, 20, 12, 0, 0).unwrap();
-        let future_ms = (now + ChronoDuration::hours(1)).timestamp_millis();
-        let tmp = tempdir().unwrap();
-        let creds = write_creds(tmp.path(), &valid_creds_json(Some(future_ms)));
-
-        let body = r#"{
-            "five_hour": {"utilization": 30.5, "resets_at": "2026-06-20T14:00:00Z"},
-            "seven_day": {"utilization": 10.0, "resets_at": "2026-06-23T14:00:00Z"}
-        }"#;
-        let (url, captured, handle) = spawn_one_shot(MockResponse::json("200 OK", body));
-
-        let source = ClaudeOAuthSource::new(creds)
-            .with_usage_url(url)
-            .with_clock(Arc::new(FixedClock(now)));
-
-        let reading = source.fetch();
-        handle.join().unwrap();
-
-        assert_eq!(reading.provider, ProviderId::Claude);
-        assert_eq!(reading.observed_at, ObservedAt(now));
-        assert_eq!(reading.error, None);
-        assert_eq!(reading.status_code, Some(200));
-        let fh = reading.five_hour.expect("five_hour window");
-        assert_eq!(fh.utilization_pct, 30.5);
-        assert_eq!(
-            fh.resets_at.unwrap().0,
-            Utc.with_ymd_and_hms(2026, 6, 20, 14, 0, 0).unwrap()
-        );
-        let sd = reading.seven_day.expect("seven_day window");
-        assert_eq!(sd.utilization_pct, 10.0);
-
-        let req = captured.lock().unwrap().clone().expect("request captured");
-        assert!(
-            req.headers
-                .contains(&("authorization".into(), "Bearer sk-ant-test".into()))
-        );
-        assert!(
-            req.headers
-                .contains(&("anthropic-beta".into(), CLAUDE_OAUTH_BETA_HEADER.into()))
-        );
-    }
-
-    #[test]
-    fn contract_401_and_403_return_token_expired() {
-        let now = Utc.with_ymd_and_hms(2026, 6, 20, 12, 0, 0).unwrap();
-        let tmp = tempdir().unwrap();
-        let creds = write_creds(tmp.path(), &valid_creds_json(None));
-
-        for (status_line, code) in [("401 Unauthorized", 401), ("403 Forbidden", 403)] {
-            let (url, _, handle) = spawn_one_shot(MockResponse::json(status_line, "{}"));
-            let source = ClaudeOAuthSource::new(creds.clone())
-                .with_usage_url(url)
-                .with_clock(Arc::new(FixedClock(now)));
-            let reading = source.fetch();
-            handle.join().unwrap();
-            assert_eq!(reading.error, Some(FetchError::TokenExpired));
-            assert_eq!(reading.status_code, Some(code));
-        }
-    }
-
-    #[test]
-    fn contract_429_with_and_without_retry_after() {
-        let now = Utc.with_ymd_and_hms(2026, 6, 20, 12, 0, 0).unwrap();
-        let tmp = tempdir().unwrap();
-        let creds = write_creds(tmp.path(), &valid_creds_json(None));
-
-        let mut resp = MockResponse::json("429 Too Many Requests", "{}");
-        resp.headers.push(("Retry-After".into(), "224".into()));
-        let (url, _, handle) = spawn_one_shot(resp);
-        let r1 = ClaudeOAuthSource::new(creds.clone())
-            .with_usage_url(url)
-            .with_clock(Arc::new(FixedClock(now)))
-            .fetch();
-        handle.join().unwrap();
-        assert_eq!(r1.error, Some(FetchError::RateLimited));
-        assert_eq!(r1.status_code, Some(429));
-        assert_eq!(r1.retry_after_seconds, Some(224));
-
-        let (url2, _, handle2) = spawn_one_shot(MockResponse::json("429 Too Many Requests", "{}"));
-        let r2 = ClaudeOAuthSource::new(creds)
-            .with_usage_url(url2)
-            .with_clock(Arc::new(FixedClock(now)))
-            .fetch();
-        handle2.join().unwrap();
-        assert_eq!(r2.error, Some(FetchError::RateLimited));
-        assert_eq!(r2.retry_after_seconds, None);
-    }
-
-    #[test]
-    fn contract_malformed_json_and_invalid_numbers_return_bad_response() {
-        let now = Utc.with_ymd_and_hms(2026, 6, 20, 12, 0, 0).unwrap();
-        let tmp = tempdir().unwrap();
-        let creds = write_creds(tmp.path(), &valid_creds_json(None));
-
-        let (url, _, handle) = spawn_one_shot(MockResponse::json("200 OK", "{not json"));
-        let r1 = ClaudeOAuthSource::new(creds.clone())
-            .with_usage_url(url)
-            .with_clock(Arc::new(FixedClock(now)))
-            .fetch();
-        handle.join().unwrap();
-        assert_eq!(r1.error, Some(FetchError::BadResponse));
-        assert_eq!(r1.status_code, Some(200));
-
-        let (url2, _, handle2) = spawn_one_shot(MockResponse::json(
-            "200 OK",
-            r#"{"five_hour":{"utilization":"lots"}}"#,
-        ));
-        let r2 = ClaudeOAuthSource::new(creds)
-            .with_usage_url(url2)
-            .with_clock(Arc::new(FixedClock(now)))
-            .fetch();
-        handle2.join().unwrap();
-        assert_eq!(r2.error, Some(FetchError::BadResponse));
-        assert_eq!(r2.status_code, Some(200));
-    }
-
-    #[test]
-    fn contract_missing_both_windows_returns_no_data() {
-        let now = Utc.with_ymd_and_hms(2026, 6, 20, 12, 0, 0).unwrap();
-        let tmp = tempdir().unwrap();
-        let creds = write_creds(tmp.path(), &valid_creds_json(None));
-
-        let (url, _, handle) = spawn_one_shot(MockResponse::json("200 OK", "{}"));
-        let reading = ClaudeOAuthSource::new(creds)
-            .with_usage_url(url)
-            .with_clock(Arc::new(FixedClock(now)))
-            .fetch();
-        handle.join().unwrap();
-        assert_eq!(reading.error, Some(FetchError::NoData));
-        assert_eq!(reading.status_code, Some(200));
-        assert!(reading.five_hour.is_none());
-        assert!(reading.seven_day.is_none());
-    }
-
-    #[test]
-    fn contract_expired_token_on_disk_skips_http_request() {
-        let now = Utc.with_ymd_and_hms(2026, 6, 20, 12, 0, 0).unwrap();
-        let expired_ms = (now - ChronoDuration::minutes(5)).timestamp_millis();
-        let tmp = tempdir().unwrap();
-        let creds = write_creds(tmp.path(), &valid_creds_json(Some(expired_ms)));
-
-        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        listener.set_nonblocking(true).unwrap();
-        let url = format!("http://{}/usage", listener.local_addr().unwrap());
-
-        let reading = ClaudeOAuthSource::new(creds)
-            .with_usage_url(url)
-            .with_clock(Arc::new(FixedClock(now)))
-            .fetch();
-
-        assert_eq!(reading.error, Some(FetchError::TokenExpired));
-        assert_eq!(reading.status_code, None);
-        assert!(
-            listener.accept().is_err(),
-            "expired token must not trigger any HTTP request"
-        );
-    }
-
-    #[test]
-    fn missing_or_invalid_credentials_return_no_credentials() {
-        let now = Utc.with_ymd_and_hms(2026, 6, 20, 12, 0, 0).unwrap();
-        let tmp = tempdir().unwrap();
-
-        let missing = ClaudeOAuthSource::new(tmp.path().join("missing.json"))
-            .with_clock(Arc::new(FixedClock(now)))
-            .fetch();
-        assert_eq!(missing.error, Some(FetchError::NoCredentials));
-
-        let invalid = write_creds(tmp.path(), "{not json");
-        let r_invalid = ClaudeOAuthSource::new(invalid)
-            .with_clock(Arc::new(FixedClock(now)))
-            .fetch();
-        assert_eq!(r_invalid.error, Some(FetchError::NoCredentials));
-
-        let no_token = write_creds(tmp.path(), r#"{"claudeAiOauth":{}}"#);
-        let r_no_token = ClaudeOAuthSource::new(no_token)
-            .with_clock(Arc::new(FixedClock(now)))
-            .fetch();
-        assert_eq!(r_no_token.error, Some(FetchError::NoCredentials));
-    }
 
     #[test]
     fn default_model_trims_or_returns_empty() {
-        let tmp = tempdir().unwrap();
-        let set = ClaudeOAuthSource::new(tmp.path().join("c.json"))
+        let set = ClaudeCliSource::default()
             .with_default_model_env(Some("  claude-sonnet-5  ".into()));
         assert_eq!(set.default_model(), "claude-sonnet-5");
 
-        let unset = ClaudeOAuthSource::new(tmp.path().join("c.json")).with_default_model_env(None);
+        let unset = ClaudeCliSource::default().with_default_model_env(None);
         assert_eq!(unset.default_model(), "");
     }
 

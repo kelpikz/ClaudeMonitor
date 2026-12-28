@@ -5,8 +5,9 @@ use std::sync::Arc;
 
 use claudemonitor_core::models::{ProviderId, Reading};
 
-use crate::claude::ClaudeOAuthSource;
-use crate::codex::CodexHttpSource;
+use crate::claude::ClaudeCliSource;
+use crate::cli_runner::CliRunner;
+use crate::codex::CodexCliSource;
 
 /// External usage adapter for a single provider.
 ///
@@ -37,12 +38,18 @@ impl ProviderRegistry {
         }
     }
 
-    /// Create a registry populated with the built-in Claude and Codex sources.
-    pub fn with_defaults() -> Self {
+    /// Create a registry populated with the built-in Claude and Codex CLI sources
+    /// sharing `cli_runner`'s per-provider locks.
+    pub fn with_cli_runner(cli_runner: Arc<CliRunner>) -> Self {
         let mut registry = Self::new();
-        registry.register(Arc::new(ClaudeOAuthSource::default()));
-        registry.register(Arc::new(CodexHttpSource::default()));
+        registry.register(Arc::new(ClaudeCliSource::new(Arc::clone(&cli_runner))));
+        registry.register(Arc::new(CodexCliSource::new(cli_runner)));
         registry
+    }
+
+    /// Create a registry populated with the built-in Claude and Codex CLI sources.
+    pub fn with_defaults() -> Self {
+        Self::with_cli_runner(Arc::new(CliRunner::new()))
     }
 
     /// Register or replace the source for its [`ProviderId`].
