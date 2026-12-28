@@ -1,0 +1,18 @@
+import { TabWidget, VerticalBox } from "std-widgets.slint";
+
+export component SettingsWindow inherits Window {
+    title: "ClaudeMonitor Settings";
+    preferred-width: 760px;
+    preferred-height: 560px;
+
+    VerticalBox {
+        TabWidget {
+            Tab { title: "General"; }
+            Tab { title: "Providers"; }
+            Tab { title: "Alerts"; }
+            Tab { title: "Taskbar"; }
+            Tab { title: "Usage"; }
+            Tab { title: "Projects"; }
+        }
+    }
+}

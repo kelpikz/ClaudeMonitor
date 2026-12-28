@@ -1,0 +1,58 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/claudemonitor-core",
+    "crates/claudemonitor-sources",
+    "crates/claudemonitor-win",
+    "crates/claudemonitor-app",
+]
+
+[workspace.package]
+version = "2.0.0-alpha.1"
+edition = "2024"
+license = "MIT"
+authors = ["ClaudeMonitor Contributors"]
+
+[workspace.dependencies]
+claudemonitor-core = { path = "crates/claudemonitor-core" }
+claudemonitor-sources = { path = "crates/claudemonitor-sources" }
+claudemonitor-win = { path = "crates/claudemonitor-win" }
+
+chrono = { version = "0.4", features = ["serde"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"
+toml = "0.8"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
+ureq = { version = "3", features = ["json"] }
+rusqlite = { version = "0.32", features = ["bundled"] }
+png = "0.18"
+slint = { version = "1", default-features = false, features = ["compat-1-2", "std", "backend-winit", "renderer-software"] }
+slint-build = "1"
+windows = { version = "0.62", features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Direct2D",
+    "Win32_Graphics_Direct2D_Common",
+    "Win32_Graphics_DirectWrite",
+    "Win32_Graphics_Dxgi_Common",
+    "Win32_Graphics_Gdi",
+    "Win32_Graphics_Imaging",
+    "Win32_Storage_FileSystem",
+    "Win32_System_Com",
+    "Win32_System_Console",
+    "Win32_System_DataExchange",
+    "Win32_System_JobObjects",
+    "Win32_System_LibraryLoader",
+    "Win32_System_Memory",
+    "Win32_System_Registry",
+    "Win32_System_Threading",
+    "Win32_UI_HiDpi",
+    "Win32_UI_Shell",
+    "Win32_UI_WindowsAndMessaging",
+] }
+
+# Dev dependencies
+insta = { version = "1", features = ["json"] }
+proptest = "1"
+tempfile = "3"

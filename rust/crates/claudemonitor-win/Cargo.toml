@@ -1,0 +1,17 @@
+[package]
+name = "claudemonitor-win"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+claudemonitor-core.workspace = true
+chrono.workspace = true
+png.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+windows.workspace = true
+
+[dev-dependencies]
+slint.workspace = true
+tempfile.workspace = true

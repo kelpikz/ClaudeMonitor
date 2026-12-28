@@ -13,3 +13,4 @@ docs/
 .artifacts
 .coverage
 unused*.png
+rust/target/
