@@ -154,13 +154,14 @@ impl EffectExecutor for FakeExecutor {
             }
             Effect::StartNudge {
                 provider,
+                reason,
                 manual,
                 model,
                 effort,
-                ..
             } => {
                 let request = NudgeRequest {
                     provider: *provider,
+                    reason: *reason,
                     manual: *manual,
                     model: model.clone(),
                     effort: *effort,

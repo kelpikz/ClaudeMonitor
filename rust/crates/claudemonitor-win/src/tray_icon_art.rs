@@ -141,6 +141,9 @@ pub fn render_tray_icon_bitmap(
 }
 
 /// Convert a premultiplied BGRA bitmap into an owned Win32 32bpp alpha `HICON`.
+///
+/// Windows multiplies RGB by alpha when drawing a 32bpp `HICON` via `DrawIconEx` / Explorer,
+/// so the premultiplied Direct2D pixels are un-premultiplied to straight BGRA before copying.
 pub fn hicon_from_bgra(bitmap: &BgraBitmap) -> Result<OwnedHicon, WinError> {
     if bitmap.width == 0 || bitmap.height == 0 {
         return Err(WinError::InvalidArgument(

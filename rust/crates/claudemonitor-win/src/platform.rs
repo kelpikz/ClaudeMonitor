@@ -20,10 +20,12 @@ use windows::Win32::System::Registry::{
     RegDeleteValueW, RegGetValueW, RegOpenKeyExW, RegSetValueExW,
 };
 use windows::Win32::UI::Shell::{SetCurrentProcessExplicitAppUserModelID, ShellExecuteW};
-use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+use windows::Win32::UI::WindowsAndMessaging::{
+    HWND_MESSAGE, SW_SHOWNORMAL, WINDOW_EX_STYLE, WINDOW_STYLE,
+};
 use windows::core::PCWSTR;
 
-use crate::bridge::to_wide_null;
+use crate::bridge::{Win32MessageWindow, WindowSpec, to_wide_null};
 use crate::error::WinError;
 
 #[link(name = "kernel32")]
@@ -314,10 +316,28 @@ fn retry_with_delay<T, E>(
 
 /// Copy UTF-16 text to the Windows clipboard cleanly without leaking global memory.
 ///
-/// Another program can hold the clipboard open for a moment, so opening it is tried for ~100 ms.
+/// Opens the clipboard with a temporary message-only owner window so `EmptyClipboard` assigns
+/// a valid owner before `SetClipboardData` runs (Microsoft documents that calling
+/// `OpenClipboard(NULL)` followed by `EmptyClipboard()` causes `SetClipboardData` to fail).
+/// Another program can hold the clipboard open briefly, so opening is retried for ~100 ms.
 pub fn copy_text_to_clipboard(text: &str) -> Result<(), WinError> {
+    let owner = Win32MessageWindow::new_with_spec(
+        WindowSpec {
+            class_name: "ClaudeMonitorClipboardOwner",
+            title: "",
+            style: WINDOW_STYLE(0),
+            ex_style: WINDOW_EX_STYLE(0),
+            x: 0,
+            y: 0,
+            width: 0,
+            height: 0,
+            parent: Some(HWND_MESSAGE),
+        },
+        |_, _, _, _| None,
+    )?;
+    let hwnd = owner.hwnd();
     retry_with_delay(CLIPBOARD_ATTEMPTS, CLIPBOARD_RETRY_DELAY, || unsafe {
-        OpenClipboard(None)
+        OpenClipboard(Some(hwnd))
     })
     .map_err(|err| WinError::api("OpenClipboard", err))?;
     let result = write_unicode_clipboard(text);

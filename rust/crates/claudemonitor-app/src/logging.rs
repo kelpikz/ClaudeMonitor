@@ -5,7 +5,7 @@ use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
-use claudemonitor_core::models::Reading;
+use claudemonitor_core::models::{CliReply, NudgeReason, ProviderId, Reading};
 use claudemonitor_sources::config_store::app_data_dir;
 use tracing_subscriber::fmt::MakeWriter;
 
@@ -221,6 +221,75 @@ pub fn format_reading_log(reading: &Reading) -> (bool, String) {
 /// Emit one INFO line for a successful fetch or one WARNING line for a failed fetch.
 pub fn log_reading(reading: &Reading) {
     let (is_error, line) = format_reading_log(reading);
+    if is_error {
+        tracing::warn!("{line}");
+    } else {
+        tracing::info!("{line}");
+    }
+}
+
+/// Format one CLI nudge outcome into `(is_error, message)` naming the provider, reason,
+/// token counts/cost on success, or the CLI's failure detail on failure.
+pub fn format_nudge_log(
+    provider: ProviderId,
+    reason: Option<NudgeReason>,
+    manual: bool,
+    reply: &CliReply,
+) -> (bool, String) {
+    let kind = if manual { "manual" } else { "auto" };
+    let reason_label = match reason {
+        Some(NudgeReason::RenewToken) => "renew_token",
+        Some(NudgeReason::WakeSession) => "wake_session",
+        None => "run_now",
+    };
+    let duration = reply
+        .duration_seconds
+        .map(|s| format!(" duration={s:.1}s"))
+        .unwrap_or_default();
+
+    if reply.succeeded {
+        let mut parts = Vec::new();
+        if let Some(input) = reply.input_tokens {
+            parts.push(format!("in={input}"));
+        }
+        if let Some(output) = reply.output_tokens {
+            parts.push(format!("out={output}"));
+        }
+        if let Some(cost) = reply.cost_usd {
+            parts.push(format!("cost=${cost:.4}"));
+        }
+        let metrics = if parts.is_empty() {
+            "tokens=unknown".to_string()
+        } else {
+            parts.join(" ")
+        };
+        let line = format!(
+            "nudge {} ({kind}, {reason_label}) succeeded: {metrics}{duration}",
+            provider.key()
+        );
+        (false, line)
+    } else {
+        let detail = if reply.detail.trim().is_empty() {
+            "unknown failure"
+        } else {
+            reply.detail.trim()
+        };
+        let line = format!(
+            "nudge {} ({kind}, {reason_label}) failed: {detail}{duration}",
+            provider.key()
+        );
+        (true, line)
+    }
+}
+
+/// Emit one INFO line on a successful CLI nudge or one WARNING line on a failed CLI nudge.
+pub fn log_nudge_result(
+    provider: ProviderId,
+    reason: Option<NudgeReason>,
+    manual: bool,
+    reply: &CliReply,
+) {
+    let (is_error, line) = format_nudge_log(provider, reason, manual, reply);
     if is_error {
         tracing::warn!("{line}");
     } else {

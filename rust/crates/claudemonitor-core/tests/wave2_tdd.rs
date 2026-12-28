@@ -278,6 +278,7 @@ fn pricing_table_handles_date_suffixes_long_context_cache_and_unknown_models() {
         cache_write_long_tokens: 0,
         service_tier: None,
         turn_id: None,
+        reconciled_mirror: None,
         is_main_copy: true,
     };
     let cost = price_usage(&rec).expect("known model must be priced");
@@ -330,6 +331,7 @@ fn local_usage_report_aggregates_providers_and_sorts_projects_by_cost_and_tokens
             cache_write_long_tokens: 0,
             service_tier: None,
             turn_id: None,
+            reconciled_mirror: None,
             is_main_copy: true,
         },
         UsageRecord {
@@ -346,6 +348,7 @@ fn local_usage_report_aggregates_providers_and_sorts_projects_by_cost_and_tokens
             cache_write_long_tokens: 0,
             service_tier: None,
             turn_id: None,
+            reconciled_mirror: None,
             is_main_copy: true,
         },
         // Older than 30 days -> excluded
@@ -363,6 +366,7 @@ fn local_usage_report_aggregates_providers_and_sorts_projects_by_cost_and_tokens
             cache_write_long_tokens: 0,
             service_tier: None,
             turn_id: None,
+            reconciled_mirror: None,
             is_main_copy: true,
         },
     ];

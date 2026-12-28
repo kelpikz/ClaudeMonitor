@@ -598,14 +598,24 @@ export component SettingsWindow inherits Window {
                             border-width: 1px;
                             border-color: root.subtle-border;
                             border-radius: 4px;
-                            HorizontalBox {
+                            VerticalBox {
                                 padding: 6px;
-                                spacing: 12px;
-                                Text { text: row.provider; font-weight: 600; width: 70px; }
-                                Text { text: "5h: " + row.five-hour; width: 90px; }
-                                Text { text: "7d: " + row.seven-day; width: 90px; }
-                                Text { text: row.reset-label; horizontal-stretch: 1; }
-                                Text { text: row.freshness; color: root.muted-text; }
+                                spacing: 2px;
+                                HorizontalBox {
+                                    padding: 0px;
+                                    spacing: 12px;
+                                    Text { text: row.provider; font-weight: 600; width: 70px; }
+                                    Text { text: "5h: " + row.five-hour; width: 90px; }
+                                    Text { text: "7d: " + row.seven-day; width: 90px; }
+                                    Text { text: row.reset-label; horizontal-stretch: 1; }
+                                    Text { text: row.freshness; color: root.muted-text; }
+                                }
+                                if row.detail != "" : Text {
+                                    text: row.detail;
+                                    color: root.muted-text;
+                                    font-size: 11px;
+                                    wrap: word-wrap;
+                                }
                             }
                         }
                     }
