@@ -1,18 +1,754 @@
-import { TabWidget, VerticalBox } from "std-widgets.slint";
+import {
+    Button,
+    CheckBox,
+    ComboBox,
+    GroupBox,
+    HorizontalBox,
+    LineEdit,
+    Palette,
+    ScrollView,
+    SpinBox,
+    Switch,
+    TabWidget,
+    TextEdit,
+    VerticalBox,
+} from "std-widgets.slint";
+
+export struct UsageSummaryItem {
+    provider: string,
+    five-hour: string,
+    seven-day: string,
+    reset-label: string,
+    freshness: string,
+    detail: string,
+}
+
+export struct ProjectRowItem {
+    project: string,
+    provider: string,
+    sessions: string,
+    tokens: string,
+    cost: string,
+}
 
 export component SettingsWindow inherits Window {
     title: "ClaudeMonitor Settings";
-    preferred-width: 760px;
-    preferred-height: 560px;
+    preferred-width: 820px;
+    preferred-height: 620px;
+    min-width: 680px;
+    min-height: 520px;
+
+    // Navigation & dirty/validation state
+    in-out property <int> active-tab: 0;
+    in property <bool> dirty: false;
+    in property <string> validation-error: "";
+
+    // Tab 0: General
+    in-out property <bool> start-with-windows: false;
+    in-out property <int> poll-interval-seconds: 60;
+    in-out property <int> amber-below: 50;
+    in-out property <int> red-below: 20;
+
+    // Tab 1: Providers
+    in-out property <int> selected-provider-index: 0; // 0 = Claude, 1 = Codex
+    in-out property <bool> provider-enabled: true;
+    in-out property <bool> provider-renew-token: true;
+    in-out property <bool> provider-wake-session: true;
+    in-out property <int> provider-cooldown-seconds: 900;
+    in-out property <string> provider-model: "";
+    in property <string> provider-model-placeholder: "Claude CLI default";
+    in-out property <int> provider-effort-index: 0;
+    in property <string> manual-run-text: "";
+    in property <bool> manual-run-busy: false;
+
+    // Tab 1: 30-day Local Usage summary for selected provider
+    in property <string> local-cost-usd: "—";
+    in property <string> local-sessions: "0";
+    in property <string> local-total-tokens: "0";
+    in property <string> local-uncached-input: "0";
+    in property <string> local-output-tokens: "0";
+    in property <string> local-cache-read: "0";
+    in property <string> local-cache-write: "0";
+    in property <string> local-cache-savings: "—";
+    in property <string> local-status-note: "No local session logs scanned yet.";
+
+    // Tab 2: Alerts
+    in-out property <string> low-thresholds-text: "50, 30, 10";
+    in-out property <bool> reset-alerts: true;
+    in-out property <bool> quiet-hours-enabled: false;
+    in-out property <string> quiet-hours-start: "22:00";
+    in-out property <string> quiet-hours-end: "08:00";
+
+    // Tab 3: Taskbar
+    in-out property <bool> taskbar-enabled: true;
+    in property <string> taskbar-status-text: "Shown";
+
+    // Tab 4: Usage (live filters, NOT buffered by Apply/Cancel)
+    in-out property <int> usage-window-index: 1; // 0 = 5-hour, 1 = 7-day
+    in-out property <int> usage-period-index: 1; // 0 = 24 hours, 1 = 7 days
+    in property <[UsageSummaryItem]> usage-summary-rows: [];
+    in property <image> usage-chart-image;
+    in property <bool> usage-chart-ready: false;
+    in property <string> usage-weekly-footer: "";
+
+    // Tab 5: Projects (live filter, NOT buffered by Apply/Cancel)
+    in-out property <int> project-provider-filter-index: 0; // 0 = All, 1 = Claude, 2 = Codex
+    in property <[ProjectRowItem]> project-rows: [];
+    in property <string> projects-status-text: "";
+
+    // Callbacks into Rust
+    callback tab-changed(int);
+    callback form-edited();
+    callback open-log-folder();
+
+    callback provider-selected(int);
+    callback open-usage-online();
+    callback copy-command();
+    callback run-now();
+    callback refresh-local-usage();
+
+    callback usage-filter-changed(int, int);
+    callback refresh-usage-history();
+
+    callback project-filter-changed(int);
+    callback refresh-projects();
+
+    callback ok-clicked();
+    callback cancel-clicked();
+    callback apply-clicked();
+
+    property <bool> is-dark: Palette.color-scheme == ColorScheme.dark;
+    property <color> subtle-border: root.is-dark ? #3d3d3d : #d6d6d6;
+    property <color> muted-text: root.is-dark ? #b0b0b0 : #5c5c5c;
+    property <color> error-text: root.is-dark ? #ff8b8b : #b42318;
+    property <color> table-header-bg: root.is-dark ? #2b2b2b : #f0f0f0;
 
     VerticalBox {
-        TabWidget {
-            Tab { title: "General"; }
-            Tab { title: "Providers"; }
-            Tab { title: "Alerts"; }
-            Tab { title: "Taskbar"; }
-            Tab { title: "Usage"; }
-            Tab { title: "Projects"; }
+        padding: 12px;
+        spacing: 10px;
+
+        tabs := TabWidget {
+            vertical-stretch: 1;
+            current-index <=> root.active-tab;
+            changed current-index => { root.tab-changed(self.current-index); }
+
+            // -----------------------------------------------------------------
+            // Tab 0: General
+            // -----------------------------------------------------------------
+            Tab {
+                title: "General";
+                ScrollView {
+                    VerticalBox {
+                        padding: 12px;
+                        spacing: 12px;
+                        alignment: start;
+
+                        GroupBox {
+                            title: "Startup & Polling";
+                            VerticalBox {
+                                spacing: 10px;
+
+                                CheckBox {
+                                    text: "Start with Windows";
+                                    checked <=> root.start-with-windows;
+                                    toggled => { root.form-edited(); }
+                                }
+
+                                HorizontalBox {
+                                    spacing: 12px;
+                                    alignment: start;
+                                    Text {
+                                        text: "Poll interval (seconds):";
+                                        vertical-alignment: center;
+                                        width: 180px;
+                                    }
+                                    SpinBox {
+                                        minimum: 10;
+                                        maximum: 3600;
+                                        step-size: 10;
+                                        value <=> root.poll-interval-seconds;
+                                        edited => { root.form-edited(); }
+                                    }
+                                }
+                            }
+                        }
+
+                        GroupBox {
+                            title: "Icon Color Thresholds (% remaining)";
+                            VerticalBox {
+                                spacing: 10px;
+
+                                HorizontalBox {
+                                    spacing: 12px;
+                                    alignment: start;
+                                    Text {
+                                        text: "Amber below (%):";
+                                        vertical-alignment: center;
+                                        width: 180px;
+                                    }
+                                    SpinBox {
+                                        minimum: 1;
+                                        maximum: 99;
+                                        value <=> root.amber-below;
+                                        edited => { root.form-edited(); }
+                                    }
+                                }
+
+                                HorizontalBox {
+                                    spacing: 12px;
+                                    alignment: start;
+                                    Text {
+                                        text: "Red below (%):";
+                                        vertical-alignment: center;
+                                        width: 180px;
+                                    }
+                                    SpinBox {
+                                        minimum: 1;
+                                        maximum: 99;
+                                        value <=> root.red-below;
+                                        edited => { root.form-edited(); }
+                                    }
+                                }
+                            }
+                        }
+
+                        GroupBox {
+                            title: "Diagnostics";
+                            HorizontalBox {
+                                alignment: start;
+                                Button {
+                                    text: "Open log folder";
+                                    clicked => { root.open-log-folder(); }
+                                }
+                            }
+                        }
+
+                        Text {
+                            text: "UI powered by Slint (https://slint.dev) — Royalty-free license.";
+                            color: root.muted-text;
+                            font-size: 11px;
+                        }
+                    }
+                }
+            }
+
+            // -----------------------------------------------------------------
+            // Tab 1: Providers
+            // -----------------------------------------------------------------
+            Tab {
+                title: "Providers";
+                HorizontalBox {
+                    padding: 10px;
+                    spacing: 12px;
+
+                    // Left provider selector column
+                    VerticalBox {
+                        width: 140px;
+                        spacing: 6px;
+                        alignment: start;
+
+                        Text {
+                            text: "Providers";
+                            font-weight: 600;
+                            color: root.muted-text;
+                        }
+
+                        Button {
+                            text: "Claude";
+                            primary: root.selected-provider-index == 0;
+                            clicked => {
+                                root.selected-provider-index = 0;
+                                root.provider-selected(0);
+                            }
+                        }
+
+                        Button {
+                            text: "Codex";
+                            primary: root.selected-provider-index == 1;
+                            clicked => {
+                                root.selected-provider-index = 1;
+                                root.provider-selected(1);
+                            }
+                        }
+                    }
+
+                    // Right provider details pane
+                    ScrollView {
+                        horizontal-stretch: 1;
+                        VerticalBox {
+                            spacing: 10px;
+                            alignment: start;
+
+                            GroupBox {
+                                title: "Tracking";
+                                HorizontalBox {
+                                    spacing: 16px;
+                                    alignment: space-between;
+                                    Switch {
+                                        text: "Track usage";
+                                        checked <=> root.provider-enabled;
+                                        toggled => { root.form-edited(); }
+                                    }
+                                    Button {
+                                        text: "View usage online";
+                                        clicked => { root.open-usage-online(); }
+                                    }
+                                }
+                            }
+
+                            GroupBox {
+                                title: "Auto-refresh";
+                                VerticalBox {
+                                    spacing: 8px;
+
+                                    CheckBox {
+                                        text: "Renew an expired token";
+                                        checked <=> root.provider-renew-token;
+                                        toggled => { root.form-edited(); }
+                                    }
+
+                                    CheckBox {
+                                        text: "Start an idle 5-hour window";
+                                        checked <=> root.provider-wake-session;
+                                        toggled => { root.form-edited(); }
+                                    }
+
+                                    HorizontalBox {
+                                        spacing: 10px;
+                                        alignment: start;
+                                        Text {
+                                            text: "Cooldown (seconds):";
+                                            vertical-alignment: center;
+                                            width: 150px;
+                                        }
+                                        SpinBox {
+                                            minimum: 60;
+                                            maximum: 86400;
+                                            step-size: 60;
+                                            value <=> root.provider-cooldown-seconds;
+                                            edited => { root.form-edited(); }
+                                        }
+                                    }
+
+                                    HorizontalBox {
+                                        spacing: 10px;
+                                        alignment: start;
+                                        Text {
+                                            text: "Model:";
+                                            vertical-alignment: center;
+                                            width: 150px;
+                                        }
+                                        LineEdit {
+                                            horizontal-stretch: 1;
+                                            text <=> root.provider-model;
+                                            placeholder-text: root.provider-model-placeholder;
+                                            edited => { root.form-edited(); }
+                                        }
+                                    }
+
+                                    HorizontalBox {
+                                        spacing: 10px;
+                                        alignment: start;
+                                        Text {
+                                            text: "Effort:";
+                                            vertical-alignment: center;
+                                            width: 150px;
+                                        }
+                                        ComboBox {
+                                            model: ["Default (low)", "low", "medium", "high", "xhigh", "max"];
+                                            current-index <=> root.provider-effort-index;
+                                            selected => { root.form-edited(); }
+                                        }
+                                    }
+
+                                    HorizontalBox {
+                                        spacing: 10px;
+                                        alignment: start;
+                                        Button {
+                                            text: "Copy command";
+                                            clicked => { root.copy-command(); }
+                                        }
+                                        Button {
+                                            text: root.manual-run-busy ? "Running…" : "Run now";
+                                            enabled: !root.manual-run-busy;
+                                            clicked => { root.run-now(); }
+                                        }
+                                    }
+                                }
+                            }
+
+                            if root.manual-run-text != "" : GroupBox {
+                                title: "Last run";
+                                TextEdit {
+                                    read-only: true;
+                                    font-family: "Consolas";
+                                    font-size: 12px;
+                                    min-height: 92px;
+                                    text: root.manual-run-text;
+                                }
+                            }
+
+                            GroupBox {
+                                title: "30-day Local Usage (CLI logs — API-equivalent estimate)";
+                                VerticalBox {
+                                    spacing: 6px;
+
+                                    HorizontalBox {
+                                        spacing: 16px;
+                                        Text { text: "Est. cost: " + root.local-cost-usd; horizontal-stretch: 1; }
+                                        Text { text: "Sessions: " + root.local-sessions; horizontal-stretch: 1; }
+                                        Text { text: "Processed: " + root.local-total-tokens; horizontal-stretch: 1; }
+                                    }
+
+                                    HorizontalBox {
+                                        spacing: 16px;
+                                        Text { text: "Uncached in: " + root.local-uncached-input; horizontal-stretch: 1; }
+                                        Text { text: "Output: " + root.local-output-tokens; horizontal-stretch: 1; }
+                                        Text { text: "Cache read: " + root.local-cache-read; horizontal-stretch: 1; }
+                                    }
+
+                                    HorizontalBox {
+                                        spacing: 16px;
+                                        Text { text: "Cache write: " + root.local-cache-write; horizontal-stretch: 1; }
+                                        Text { text: "Cache savings: " + root.local-cache-savings; horizontal-stretch: 1; }
+                                        Button {
+                                            text: "Refresh";
+                                            clicked => { root.refresh-local-usage(); }
+                                        }
+                                    }
+
+                                    Text {
+                                        text: root.local-status-note;
+                                        color: root.muted-text;
+                                        font-size: 11px;
+                                        wrap: word-wrap;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // -----------------------------------------------------------------
+            // Tab 2: Alerts
+            // -----------------------------------------------------------------
+            Tab {
+                title: "Alerts";
+                ScrollView {
+                    VerticalBox {
+                        padding: 12px;
+                        spacing: 12px;
+                        alignment: start;
+
+                        GroupBox {
+                            title: "Allowance Notifications";
+                            VerticalBox {
+                                spacing: 10px;
+
+                                HorizontalBox {
+                                    spacing: 12px;
+                                    alignment: start;
+                                    Text {
+                                        text: "Low-limit levels (% left):";
+                                        vertical-alignment: center;
+                                        width: 190px;
+                                    }
+                                    LineEdit {
+                                        horizontal-stretch: 1;
+                                        text <=> root.low-thresholds-text;
+                                        placeholder-text: "50, 30, 10";
+                                        edited => { root.form-edited(); }
+                                    }
+                                }
+
+                                CheckBox {
+                                    text: "Notify when a window resets";
+                                    checked <=> root.reset-alerts;
+                                    toggled => { root.form-edited(); }
+                                }
+                            }
+                        }
+
+                        GroupBox {
+                            title: "Quiet Hours";
+                            VerticalBox {
+                                spacing: 10px;
+
+                                CheckBox {
+                                    text: "Enable quiet hours";
+                                    checked <=> root.quiet-hours-enabled;
+                                    toggled => { root.form-edited(); }
+                                }
+
+                                HorizontalBox {
+                                    spacing: 12px;
+                                    alignment: start;
+                                    Text {
+                                        text: "Start (HH:MM):";
+                                        vertical-alignment: center;
+                                        width: 120px;
+                                    }
+                                    LineEdit {
+                                        width: 100px;
+                                        enabled: root.quiet-hours-enabled;
+                                        text <=> root.quiet-hours-start;
+                                        placeholder-text: "22:00";
+                                        edited => { root.form-edited(); }
+                                    }
+                                    Text {
+                                        text: "End (HH:MM):";
+                                        vertical-alignment: center;
+                                        width: 110px;
+                                    }
+                                    LineEdit {
+                                        width: 100px;
+                                        enabled: root.quiet-hours-enabled;
+                                        text <=> root.quiet-hours-end;
+                                        placeholder-text: "08:00";
+                                        edited => { root.form-edited(); }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // -----------------------------------------------------------------
+            // Tab 3: Taskbar
+            // -----------------------------------------------------------------
+            Tab {
+                title: "Taskbar";
+                VerticalBox {
+                    padding: 12px;
+                    spacing: 12px;
+                    alignment: start;
+
+                    GroupBox {
+                        title: "Taskbar Usage Label";
+                        VerticalBox {
+                            spacing: 10px;
+
+                            CheckBox {
+                                text: "Show usage in the taskbar";
+                                checked <=> root.taskbar-enabled;
+                                toggled => { root.form-edited(); }
+                            }
+
+                            HorizontalBox {
+                                spacing: 8px;
+                                alignment: start;
+                                Text {
+                                    text: "Status:";
+                                    font-weight: 600;
+                                }
+                                Text {
+                                    text: root.taskbar-status-text;
+                                    color: root.muted-text;
+                                    wrap: word-wrap;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // -----------------------------------------------------------------
+            // Tab 4: Usage (live view)
+            // -----------------------------------------------------------------
+            Tab {
+                title: "Usage";
+                VerticalBox {
+                    padding: 10px;
+                    spacing: 10px;
+
+                    HorizontalBox {
+                        spacing: 10px;
+                        alignment: start;
+
+                        Text { text: "Allowance:"; vertical-alignment: center; }
+                        ComboBox {
+                            model: ["5-hour", "7-day"];
+                            current-index <=> root.usage-window-index;
+                            selected => {
+                                root.usage-filter-changed(root.usage-window-index, root.usage-period-index);
+                            }
+                        }
+
+                        Text { text: "Period:"; vertical-alignment: center; }
+                        ComboBox {
+                            model: ["24 hours", "7 days"];
+                            current-index <=> root.usage-period-index;
+                            selected => {
+                                root.usage-filter-changed(root.usage-window-index, root.usage-period-index);
+                            }
+                        }
+
+                        Button {
+                            text: "Refresh";
+                            clicked => { root.refresh-usage-history(); }
+                        }
+                    }
+
+                    // Per-provider summary rows
+                    VerticalBox {
+                        spacing: 4px;
+                        for row in root.usage-summary-rows : Rectangle {
+                            border-width: 1px;
+                            border-color: root.subtle-border;
+                            border-radius: 4px;
+                            HorizontalBox {
+                                padding: 6px;
+                                spacing: 12px;
+                                Text { text: row.provider; font-weight: 600; width: 70px; }
+                                Text { text: "5h: " + row.five-hour; width: 90px; }
+                                Text { text: "7d: " + row.seven-day; width: 90px; }
+                                Text { text: row.reset-label; horizontal-stretch: 1; }
+                                Text { text: row.freshness; color: root.muted-text; }
+                            }
+                        }
+                    }
+
+                    // Direct2D chart bitmap
+                    Rectangle {
+                        vertical-stretch: 1;
+                        min-height: 220px;
+                        border-width: 1px;
+                        border-color: root.subtle-border;
+                        border-radius: 6px;
+                        clip: true;
+
+                        if root.usage-chart-ready : Image {
+                            width: 100%;
+                            height: 100%;
+                            source: root.usage-chart-image;
+                            image-fit: contain;
+                        }
+
+                        if !root.usage-chart-ready : Text {
+                            text: "No saved usage history yet.";
+                            color: root.muted-text;
+                            horizontal-alignment: center;
+                            vertical-alignment: center;
+                        }
+                    }
+
+                    Text {
+                        text: root.usage-weekly-footer;
+                        color: root.muted-text;
+                        font-size: 11px;
+                    }
+                }
+            }
+
+            // -----------------------------------------------------------------
+            // Tab 5: Projects (live view)
+            // -----------------------------------------------------------------
+            Tab {
+                title: "Projects";
+                VerticalBox {
+                    padding: 10px;
+                    spacing: 10px;
+
+                    HorizontalBox {
+                        spacing: 10px;
+                        alignment: start;
+                        Text { text: "Provider:"; vertical-alignment: center; }
+                        ComboBox {
+                            model: ["All", "Claude", "Codex"];
+                            current-index <=> root.project-provider-filter-index;
+                            selected => {
+                                root.project-filter-changed(root.project-provider-filter-index);
+                            }
+                        }
+                        Button {
+                            text: "Refresh";
+                            clicked => { root.refresh-projects(); }
+                        }
+                        Text {
+                            text: root.projects-status-text;
+                            color: root.muted-text;
+                            vertical-alignment: center;
+                        }
+                    }
+
+                    // Table header
+                    Rectangle {
+                        background: root.table-header-bg;
+                        border-radius: 4px;
+                        height: 30px;
+                        HorizontalBox {
+                            padding-left: 8px;
+                            padding-right: 8px;
+                            spacing: 8px;
+                            Text { text: "Project"; font-weight: 600; horizontal-stretch: 2; vertical-alignment: center; }
+                            Text { text: "Provider"; font-weight: 600; width: 80px; vertical-alignment: center; }
+                            Text { text: "Sessions"; font-weight: 600; width: 72px; horizontal-alignment: right; vertical-alignment: center; }
+                            Text { text: "Tokens"; font-weight: 600; width: 110px; horizontal-alignment: right; vertical-alignment: center; }
+                            Text { text: "Est. Cost"; font-weight: 600; width: 90px; horizontal-alignment: right; vertical-alignment: center; }
+                        }
+                    }
+
+                    ScrollView {
+                        vertical-stretch: 1;
+                        VerticalBox {
+                            spacing: 2px;
+                            alignment: start;
+
+                            if root.project-rows.length == 0 : Text {
+                                text: "No project usage found in the last 30 days.";
+                                color: root.muted-text;
+                            }
+
+                            for item in root.project-rows : Rectangle {
+                                height: 28px;
+                                border-width: 1px;
+                                border-color: root.subtle-border;
+                                border-radius: 3px;
+                                HorizontalBox {
+                                    padding-left: 8px;
+                                    padding-right: 8px;
+                                    spacing: 8px;
+                                    Text { text: item.project; horizontal-stretch: 2; vertical-alignment: center; overflow: elide; }
+                                    Text { text: item.provider; width: 80px; vertical-alignment: center; }
+                                    Text { text: item.sessions; width: 72px; horizontal-alignment: right; vertical-alignment: center; }
+                                    Text { text: item.tokens; width: 110px; horizontal-alignment: right; vertical-alignment: center; }
+                                    Text { text: item.cost; width: 90px; horizontal-alignment: right; vertical-alignment: center; }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Validation error line (hidden when empty)
+        if root.validation-error != "" : Text {
+            text: root.validation-error;
+            color: root.error-text;
+            font-size: 12px;
+        }
+
+        // Footer: OK / Cancel / Apply
+        HorizontalBox {
+            alignment: end;
+            spacing: 8px;
+
+            Button {
+                text: "OK";
+                primary: true;
+                clicked => { root.ok-clicked(); }
+            }
+            Button {
+                text: "Cancel";
+                clicked => { root.cancel-clicked(); }
+            }
+            Button {
+                text: "Apply";
+                enabled: root.dirty;
+                clicked => { root.apply-clicked(); }
+            }
         }
     }
 }
