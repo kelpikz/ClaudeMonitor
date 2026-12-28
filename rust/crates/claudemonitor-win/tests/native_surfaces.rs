@@ -352,6 +352,27 @@ fn child_coordinates_are_relative_on_a_monitor_left_of_the_primary() {
 }
 
 #[test]
+fn usage_card_anchors_within_secondary_and_negative_monitor_work_areas() {
+    use claudemonitor_win::usage_card::{anchor_card_rect, work_area_for_point};
+
+    // Secondary display to the right of primary: 1920..3840 x 0..1040.
+    let right_work = Rect::new(1920, 0, 3840, 1040);
+    let r = anchor_card_rect((3780, 1030), 340, 220, right_work);
+    assert!(r.left >= right_work.left + 8 && r.right <= right_work.right - 8);
+    assert!(r.top >= right_work.top + 8 && r.bottom <= right_work.bottom - 8);
+
+    // Secondary display to the left of primary: -1920..0 x 0..1040.
+    let left_work = Rect::new(-1920, 0, 0, 1040);
+    let l = anchor_card_rect((-40, 1030), 340, 220, left_work);
+    assert!(l.left >= left_work.left + 8 && l.right <= left_work.right - 8);
+    assert!(l.top >= left_work.top + 8 && l.bottom <= left_work.bottom - 8);
+
+    // Live query returns a non-empty work area for the origin.
+    let live_work = work_area_for_point((0, 0));
+    assert!(live_work.width() > 0 && live_work.height() > 0);
+}
+
+#[test]
 fn shell_chrome_is_not_a_blocker_but_other_widgets_are() {
     for class in [
         "ReBarWindow32",

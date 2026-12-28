@@ -466,3 +466,76 @@ fn two_stacked_rows_fit_short_taskbars() {
     let roomy = measure_taskbar_label(&renderer, &view, 96, Some(200)).expect("roomy");
     assert_eq!(roomy.1, natural);
 }
+
+#[test]
+fn hicon_from_bgra_preserves_premultiplied_alpha_edges() {
+    use std::ffi::c_void;
+    use windows::Win32::Graphics::Gdi::{
+        BI_RGB, BITMAPINFO, BITMAPINFOHEADER, DIB_RGB_COLORS, DeleteObject, GetDC, GetDIBits,
+        ReleaseDC,
+    };
+    use windows::Win32::UI::WindowsAndMessaging::{GetIconInfo, ICONINFO};
+
+    let renderer = D2dRenderer::new().expect("init D2D");
+    let view = TrayView {
+        icon_color: IconColor::Green,
+        badge_remaining_pct: Some(85),
+        tooltip: "Claude: 85% left".into(),
+        status_lines: vec!["Claude: 85% left".into()],
+    };
+    let size = tray_icon_size_for_dpi(144);
+    let bitmap = render_tray_icon_bitmap(&renderer, &view, size).expect("render tray bitmap");
+    let hicon = hicon_from_bgra(&bitmap).expect("create HICON");
+
+    let mut info = ICONINFO::default();
+    unsafe { GetIconInfo(hicon.raw(), &mut info) }.expect("GetIconInfo");
+
+    let mut bmi = BITMAPINFO {
+        bmiHeader: BITMAPINFOHEADER {
+            biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
+            biWidth: size as i32,
+            biHeight: -(size as i32),
+            biPlanes: 1,
+            biBitCount: 32,
+            biCompression: BI_RGB.0,
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    let mut pixels = vec![0u8; (size * size * 4) as usize];
+    let dc = unsafe { GetDC(None) };
+    let lines = unsafe {
+        GetDIBits(
+            dc,
+            info.hbmColor,
+            0,
+            size,
+            Some(pixels.as_mut_ptr().cast::<c_void>()),
+            &mut bmi,
+            DIB_RGB_COLORS,
+        )
+    };
+    unsafe {
+        let _ = ReleaseDC(None, dc);
+        let _ = DeleteObject(info.hbmColor.into());
+        let _ = DeleteObject(info.hbmMask.into());
+    }
+    assert_eq!(lines, size as i32);
+
+    let translucent: Vec<&[u8; 4]> = pixels
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .filter(|px| px[3] > 0 && px[3] < 255)
+        .collect();
+    assert!(
+        !translucent.is_empty(),
+        "rounded tray tile must have antialiased translucent pixels"
+    );
+    for px in translucent {
+        assert!(
+            px[0] <= px[3] && px[1] <= px[3] && px[2] <= px[3],
+            "HICON pixel must remain premultiplied BGRA (channel <= alpha), got {px:?}"
+        );
+    }
+}

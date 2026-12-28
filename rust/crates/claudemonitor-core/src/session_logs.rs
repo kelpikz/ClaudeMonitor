@@ -215,13 +215,15 @@ fn keep_best_copies<K: Ord>(
     best.into_values().collect()
 }
 
-/// Rank one copy of a response: main thread first, then most tokens, then latest.
+/// Rank one copy of a response: main thread first, then most tokens, then latest,
+/// then one that already reconciled its counter mirror.
 /// The session and the project only settle a tie, so equal copies always resolve the same way.
 fn copy_preference(record: &UsageRecord) -> impl Ord + '_ {
     (
         record.is_main_copy,
         record_total_tokens(record),
         record.timestamp,
+        record.reconciled_mirror,
         Reverse((&record.session_id, &record.project_path)),
     )
 }
@@ -300,6 +302,7 @@ fn parse_claude_row(
         cache_write_long_tokens,
         service_tier: claude_service_tier(message, usage),
         turn_id: None,
+        reconciled_mirror: false,
         is_main_copy: !is_sidechain,
     })
 }
@@ -450,6 +453,7 @@ impl CodexContext {
             cache_write_long_tokens: 0,
             service_tier: self.service_tier.clone(),
             turn_id: self.turn.clone(),
+            reconciled_mirror: false,
             is_main_copy: owned,
         }
     }
@@ -592,16 +596,19 @@ fn mirror_key(rec: &UsageRecord) -> MirrorKey {
     )
 }
 
-/// Remove each counter row that mirrors a ledger row of the same turn within five seconds,
-/// one for one, and return the remaining rows followed by the ledger rows.
-fn reconcile_codex(legacy: Vec<UsageRecord>, owned: Vec<UsageRecord>) -> Vec<UsageRecord> {
+/// Remove each counter row that mirrors an unreconciled ledger row of the same turn within
+/// five seconds, one for one, and return the remaining rows followed by the ledger rows.
+fn reconcile_codex(legacy: Vec<UsageRecord>, mut owned: Vec<UsageRecord>) -> Vec<UsageRecord> {
     let mut candidates: HashMap<MirrorKey, Vec<usize>> = HashMap::new();
     for (idx, rec) in legacy.iter().enumerate() {
         candidates.entry(mirror_key(rec)).or_default().push(idx);
     }
 
     let mut removed = HashSet::new();
-    for own in &owned {
+    for own in &mut owned {
+        if own.reconciled_mirror {
+            continue;
+        }
         let Some(indices) = candidates.get(&mirror_key(own)) else {
             continue;
         };
@@ -611,6 +618,7 @@ fn reconcile_codex(legacy: Vec<UsageRecord>, owned: Vec<UsageRecord>) -> Vec<Usa
                 .abs();
             if !removed.contains(&idx) && diff_ms <= 5_000 {
                 removed.insert(idx);
+                own.reconciled_mirror = true;
                 break;
             }
         }

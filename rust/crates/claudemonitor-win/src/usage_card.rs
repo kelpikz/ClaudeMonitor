@@ -11,7 +11,9 @@ use std::time::{Duration, Instant};
 
 use claudemonitor_core::models::{Rect, SurfaceFailureReason, ThemeMode, UsageCardView};
 use windows::Win32::Foundation::{HWND, LRESULT, POINT, RECT};
-use windows::Win32::Graphics::Gdi::ValidateRect;
+use windows::Win32::Graphics::Gdi::{
+    GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromPoint, ValidateRect,
+};
 use windows::Win32::UI::WindowsAndMessaging::{
     GetCursorPos, GetSystemMetrics, HWND_TOPMOST, SM_CXSCREEN, SM_CYSCREEN, SPI_GETWORKAREA,
     SW_HIDE, SW_SHOW, SWP_NOACTIVATE, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, SetForegroundWindow,
@@ -72,13 +74,36 @@ fn primary_work_area() -> Rect {
     Rect::new(0, 0, w, h)
 }
 
-/// Return the screen rectangle of `bitmap` when the card opens at `anchor`.
+/// Query the work area (excluding taskbar) of the monitor nearest `anchor`.
+pub fn work_area_for_point(anchor: (i32, i32)) -> Rect {
+    let pt = POINT {
+        x: anchor.0,
+        y: anchor.1,
+    };
+    let hmon = unsafe { MonitorFromPoint(pt, MONITOR_DEFAULTTONEAREST) };
+    if !hmon.is_invalid() {
+        let mut info = MONITORINFO {
+            cbSize: std::mem::size_of::<MONITORINFO>() as u32,
+            ..Default::default()
+        };
+        if unsafe { GetMonitorInfoW(hmon, &mut info) }.as_bool() {
+            let work = info.rcWork;
+            if work.right > work.left && work.bottom > work.top {
+                return Rect::new(work.left, work.top, work.right, work.bottom);
+            }
+        }
+    }
+    primary_work_area()
+}
+
+/// Return the screen rectangle of `bitmap` when the card opens at `anchor`, clamped to the
+/// work area of the monitor containing `anchor`.
 fn card_rect_for(anchor: (i32, i32), bitmap: &BgraBitmap) -> Rect {
     anchor_card_rect(
         anchor,
         bitmap.width as i32,
         bitmap.height as i32,
-        primary_work_area(),
+        work_area_for_point(anchor),
     )
 }
 

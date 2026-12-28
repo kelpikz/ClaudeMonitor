@@ -730,3 +730,65 @@ fn a_refused_autostart_write_leaves_the_edit_pending() {
         "it is tried again"
     );
 }
+
+#[test]
+fn format_nudge_log_reports_tokens_cost_and_failure_reason() {
+    use claudemonitor_app::logging::format_nudge_log;
+    use claudemonitor_core::models::{CliReply, NudgeReason};
+
+    let ok_claude = CliReply {
+        succeeded: true,
+        detail: String::new(),
+        input_tokens: Some(612),
+        output_tokens: Some(4),
+        reply_text: "ok".into(),
+        cost_usd: Some(0.0005),
+        duration_seconds: Some(1.4),
+    };
+    let (is_err, line) = format_nudge_log(
+        ProviderId::Claude,
+        Some(NudgeReason::RenewToken),
+        false,
+        &ok_claude,
+    );
+    assert!(!is_err);
+    assert!(line.contains("nudge claude (auto, renew_token) succeeded"));
+    assert!(line.contains("in=612"));
+    assert!(line.contains("out=4"));
+    assert!(line.contains("cost=$0.0005"));
+    assert!(line.contains("duration=1.4s"));
+
+    let ok_codex = CliReply {
+        succeeded: true,
+        detail: String::new(),
+        input_tokens: Some(1800),
+        output_tokens: Some(12),
+        reply_text: "ok".into(),
+        cost_usd: None,
+        duration_seconds: Some(2.0),
+    };
+    let (is_err, line) = format_nudge_log(ProviderId::Codex, None, true, &ok_codex);
+    assert!(!is_err);
+    assert!(line.contains("nudge codex (manual, run_now) succeeded"));
+    assert!(line.contains("in=1800 out=12"));
+    assert!(!line.contains("cost="));
+
+    let failed = CliReply {
+        succeeded: false,
+        detail: "Codex CLI timed out".into(),
+        input_tokens: None,
+        output_tokens: None,
+        reply_text: String::new(),
+        cost_usd: None,
+        duration_seconds: Some(120.0),
+    };
+    let (is_err, line) = format_nudge_log(
+        ProviderId::Codex,
+        Some(NudgeReason::RenewToken),
+        false,
+        &failed,
+    );
+    assert!(is_err);
+    assert!(line.contains("nudge codex (auto, renew_token) failed: Codex CLI timed out"));
+    assert!(line.contains("duration=120.0s"));
+}

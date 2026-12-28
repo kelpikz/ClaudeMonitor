@@ -14,7 +14,8 @@ use claudemonitor_core::allowance::build_allowance_report;
 use claudemonitor_core::cli_command::{cli_arguments, parse_cli_reply};
 use claudemonitor_core::config::Config;
 use claudemonitor_core::models::{
-    AllowanceFilter, AllowancePeriod, CliReply, EffortLevel, FetchError, ProviderId, Reading,
+    AllowanceFilter, AllowancePeriod, CliReply, EffortLevel, FetchError, NudgeReason, ProviderId,
+    Reading,
 };
 use claudemonitor_core::projects::build_local_usage_report;
 use claudemonitor_core::session_logs::{
@@ -210,6 +211,7 @@ pub fn mcp_servers_for(provider: ProviderId, codex_config: &Path) -> Vec<String>
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NudgeRequest {
     pub provider: ProviderId,
+    pub reason: Option<NudgeReason>,
     pub manual: bool,
     pub model: String,
     pub effort: EffortLevel,
@@ -297,6 +299,7 @@ pub fn run_nudge(
     );
     let finished_at = clock.now_utc();
     let reply = process_output_to_reply(request.provider, &output);
+    crate::logging::log_nudge_result(request.provider, request.reason, request.manual, &reply);
     Msg::NudgeFinished {
         provider: request.provider,
         manual: request.manual,

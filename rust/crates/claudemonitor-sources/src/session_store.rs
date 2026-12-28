@@ -16,8 +16,8 @@ use crate::codex::codex_home;
 
 /// Cache schema revision; bumping rebuilds the disposable cache from local logs.
 ///
-/// Version 3 added the one-hour cache writes, the service tier, and the turn to each record.
-pub const SESSION_CACHE_VERSION: i32 = 3;
+/// Version 4 added `reconciled_mirror` so Codex ledger records reconcile with counters only once.
+pub const SESSION_CACHE_VERSION: i32 = 4;
 
 /// Default file name. The Python app keeps a different table in `session-usage.sqlite3`.
 const SESSION_DB_FILE_NAME: &str = "session-usage-rust.sqlite3";
@@ -596,6 +596,7 @@ mod tests {
             cache_write_long_tokens: 0,
             service_tier: None,
             turn_id: None,
+            reconciled_mirror: false,
             is_main_copy: true,
         }
     }

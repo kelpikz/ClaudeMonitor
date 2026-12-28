@@ -485,13 +485,14 @@ impl EffectExecutor for LiveEffectExecutor {
             Effect::StartFetch(provider) => self.start_fetch(provider, inbox),
             Effect::StartNudge {
                 provider,
+                reason,
                 manual,
                 model,
                 effort,
-                ..
             } => self.start_nudge(
                 NudgeRequest {
                     provider,
+                    reason,
                     manual,
                     model,
                     effort,

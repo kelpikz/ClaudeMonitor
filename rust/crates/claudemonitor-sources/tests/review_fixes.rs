@@ -131,6 +131,7 @@ fn record(session: &str, tokens: u64) -> UsageRecord {
         cache_write_long_tokens: 7,
         service_tier: Some("priority".to_string()),
         turn_id: Some("turn-1".to_string()),
+        reconciled_mirror: false,
         is_main_copy: true,
     }
 }
@@ -167,7 +168,7 @@ fn session_cache_has_its_own_file_name_and_version() {
         default_session_db_path().file_name().unwrap(),
         "session-usage-rust.sqlite3"
     );
-    assert_eq!(SESSION_CACHE_VERSION, 3);
+    assert_eq!(SESSION_CACHE_VERSION, 4);
 }
 
 #[test]

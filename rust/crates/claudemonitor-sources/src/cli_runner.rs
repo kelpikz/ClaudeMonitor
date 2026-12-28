@@ -19,6 +19,19 @@ pub const QUIET_NUDGE_DIR_NAME: &str = "claudemonitor-nudge";
 #[cfg(windows)]
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
+/// Win32 creation flag starting the primary thread suspended so the child joins its Job Object
+/// before executing a single instruction (prevents a `.cmd` shim from spawning descendants early).
+#[cfg(windows)]
+const CREATE_SUSPENDED: u32 = 0x0000_0004;
+
+/// Toolhelp snapshot flag requesting all threads so we can resume a suspended child's primary thread.
+#[cfg(windows)]
+const TH32CS_SNAPTHREAD: u32 = 0x0000_0004;
+
+/// Thread access right required by `ResumeThread`.
+#[cfg(windows)]
+const THREAD_SUSPEND_RESUME: u32 = 0x0002;
+
 /// `PATHEXT` used when the environment has none.
 const DEFAULT_PATHEXT: &str = ".COM;.EXE;.BAT;.CMD";
 
@@ -157,6 +170,18 @@ struct JobObjectGuard {
 }
 
 #[cfg(windows)]
+#[repr(C)]
+struct ThreadEntry32 {
+    dw_size: u32,
+    cnt_usage: u32,
+    th32_thread_id: u32,
+    th32_owner_process_id: u32,
+    tp_base_pri: i32,
+    tp_delta_pri: i32,
+    dw_flags: u32,
+}
+
+#[cfg(windows)]
 #[link(name = "kernel32")]
 unsafe extern "system" {
     /// Win32 `CreateJobObjectW` (called with null security attributes and anonymous name).
@@ -164,6 +189,77 @@ unsafe extern "system" {
         lp_job_attributes: *const std::ffi::c_void,
         lp_name: *const u16,
     ) -> *mut std::ffi::c_void;
+    fn CreateToolhelp32Snapshot(dw_flags: u32, th32_process_id: u32) -> *mut std::ffi::c_void;
+    fn Thread32First(h_snapshot: *mut std::ffi::c_void, lpte: *mut ThreadEntry32) -> i32;
+    fn Thread32Next(h_snapshot: *mut std::ffi::c_void, lpte: *mut ThreadEntry32) -> i32;
+    fn OpenThread(
+        dw_desired_access: u32,
+        b_inherit_handle: i32,
+        dw_thread_id: u32,
+    ) -> *mut std::ffi::c_void;
+    fn ResumeThread(h_thread: *mut std::ffi::c_void) -> u32;
+}
+
+/// Resume every suspended thread belonging to `pid` after it has been assigned to its Job Object.
+#[cfg(windows)]
+fn resume_process_threads(pid: u32) -> std::io::Result<()> {
+    use windows::Win32::Foundation::{CloseHandle, HANDLE};
+
+    let snap = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0) };
+    if snap.is_null() || snap as isize == -1 {
+        return Err(std::io::Error::last_os_error());
+    }
+
+    let mut resumed = 0usize;
+    let mut last_err: Option<std::io::Error> = None;
+    let mut entry = ThreadEntry32 {
+        dw_size: std::mem::size_of::<ThreadEntry32>() as u32,
+        cnt_usage: 0,
+        th32_thread_id: 0,
+        th32_owner_process_id: 0,
+        tp_base_pri: 0,
+        tp_delta_pri: 0,
+        dw_flags: 0,
+    };
+
+    if unsafe { Thread32First(snap, &mut entry) } != 0 {
+        loop {
+            if entry.th32_owner_process_id == pid {
+                let thread = unsafe { OpenThread(THREAD_SUSPEND_RESUME, 0, entry.th32_thread_id) };
+                if thread.is_null() {
+                    last_err = Some(std::io::Error::last_os_error());
+                } else {
+                    let prev = unsafe { ResumeThread(thread) };
+                    unsafe {
+                        let _ = CloseHandle(HANDLE(thread));
+                    }
+                    if prev == u32::MAX {
+                        last_err = Some(std::io::Error::last_os_error());
+                    } else {
+                        resumed += 1;
+                    }
+                }
+            }
+            entry.dw_size = std::mem::size_of::<ThreadEntry32>() as u32;
+            if unsafe { Thread32Next(snap, &mut entry) } == 0 {
+                break;
+            }
+        }
+    } else {
+        last_err = Some(std::io::Error::last_os_error());
+    }
+
+    unsafe {
+        let _ = CloseHandle(HANDLE(snap));
+    }
+
+    if resumed > 0 {
+        Ok(())
+    } else {
+        Err(last_err.unwrap_or_else(|| {
+            std::io::Error::other(format!("no suspended primary thread found for pid {pid}"))
+        }))
+    }
 }
 
 #[cfg(windows)]
@@ -379,12 +475,30 @@ fn run_command(
     #[cfg(windows)] job: Option<JobObjectGuard>,
 ) -> CliProcessOutput {
     let started = Instant::now();
+    #[cfg(windows)]
+    let start_suspended = job.is_some();
+    #[cfg(windows)]
+    if start_suspended {
+        use std::os::windows::process::CommandExt;
+        command.creation_flags(CREATE_NO_WINDOW | CREATE_SUSPENDED);
+    }
+
     let mut child = match command.spawn() {
         Ok(child) => child,
         Err(err) => return spawn_failure(started, &err),
     };
     #[cfg(windows)]
     let job = job.filter(|guard| guard.assign_child(&child));
+
+    #[cfg(windows)]
+    if start_suspended && let Err(err) = resume_process_threads(child.id()) {
+        if let Some(guard) = job.as_ref() {
+            let _ = guard.terminate();
+        }
+        let _ = child.kill();
+        let _ = wait_for_child_with_timeout(&child, CLEANUP_LIMIT);
+        return spawn_failure(started, &err);
+    }
 
     let stdout_chunks = spawn_pipe_reader(child.stdout.take());
     let stderr_chunks = spawn_pipe_reader(child.stderr.take());
