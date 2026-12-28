@@ -160,7 +160,7 @@ impl LiveEffectExecutor {
 
     /// Run one provider's CLI on a thread of its own.
     fn start_nudge(&self, request: NudgeRequest, inbox: &Inbox) {
-        let (provider, manual) = (request.provider, request.manual);
+        let (provider, reason, manual) = (request.provider, request.reason, request.manual);
         let failure_clock = Arc::clone(&self.clock);
         let clock = Arc::clone(&self.clock);
         let runner = Arc::clone(&self.cli_runner);
@@ -176,7 +176,9 @@ impl LiveEffectExecutor {
                 let process = LiveCliProcess::new(&runner);
                 workers::run_nudge(&request, &mcp_servers, &process, clock.as_ref())
             },
-            move |reason| workers::failed_nudge(provider, manual, reason, failure_clock.now_utc()),
+            move |detail| {
+                workers::failed_nudge(provider, reason, manual, detail, failure_clock.now_utc())
+            },
         );
     }
 

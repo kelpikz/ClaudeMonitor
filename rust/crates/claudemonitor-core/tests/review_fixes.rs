@@ -106,7 +106,7 @@ fn record(provider: ProviderId, response_id: &str, output_tokens: u64) -> UsageR
         cache_write_long_tokens: 0,
         service_tier: None,
         turn_id: None,
-        reconciled_mirror: false,
+        reconciled_mirror: None,
         is_main_copy: true,
     }
 }
@@ -225,7 +225,7 @@ fn codex_merge_keeps_equal_requests_from_different_turns() {
 
     owned.turn_id = Some("turn-1".into());
     let mut expected = owned.clone();
-    expected.reconciled_mirror = true;
+    expected.reconciled_mirror = Some(legacy.response_id.clone());
     assert_eq!(merge_codex_records(&[legacy, owned]), vec![expected]);
 }
 
@@ -972,5 +972,43 @@ fn codex_ledger_record_reconciles_with_counter_only_once() {
         merged_split.len(),
         1,
         "unreconciled ledger and counter from different files must still reconcile"
+    );
+
+    // Full log (ledger + counter) merged with a truncated copy containing ONLY the counter
+    // (before the ledger row was written) must still count 1 request (130 tokens), not 2 (260).
+    let full_one = [
+        r#"{"type":"session_meta","payload":{"id":"sess-3","cwd":"C:\\code\\app"}}"#,
+        r#"{"type":"turn_context","payload":{"turn_id":"turn-3","model":"gpt-5.4"}}"#,
+        r#"{"type":"event_msg","timestamp":"2026-10-26T10:00:01Z","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":100,"cached_input_tokens":20,"output_tokens":30,"reasoning_output_tokens":0}}}}"#,
+        r#"{"type":"token_usage_record","timestamp":"2026-10-26T10:00:02Z","payload":{"response_id":"resp-3","usage":{"input_tokens":100,"cached_input_tokens":20,"output_tokens":30}}}"#,
+    ];
+    let truncated_one = &full_one[..3];
+    let mut trunc_comb = parse_codex_log(full_one, "fb").records;
+    trunc_comb.extend(parse_codex_log(truncated_one.iter().copied(), "fb").records);
+    let merged_trunc = merge_codex_records(&trunc_comb);
+    assert_eq!(merged_trunc.len(), 1);
+    assert_eq!(
+        merged_trunc.iter().map(record_total_tokens).sum::<u64>(),
+        130
+    );
+
+    // Two requests in the full log merged with a copy truncated after the second counter
+    // (missing the ledger row): must keep 2 requests (260 tokens), not 3 (390).
+    let truncated_two = [
+        single_file[0],
+        single_file[1],
+        single_file[2],
+        single_file[4],
+    ];
+    let mut trunc_two_comb = parsed.records.clone();
+    trunc_two_comb.extend(parse_codex_log(truncated_two, "fb").records);
+    let merged_trunc_two = merge_codex_records(&trunc_two_comb);
+    assert_eq!(merged_trunc_two.len(), 2);
+    assert_eq!(
+        merged_trunc_two
+            .iter()
+            .map(record_total_tokens)
+            .sum::<u64>(),
+        260
     );
 }

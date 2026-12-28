@@ -24,7 +24,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 use crate::bridge::{Win32MessageWindow, Win32WindowHandle, WindowSpec};
 use crate::card_art::render_usage_card;
 use crate::d2d::{BgraBitmap, D2dRenderer, push_layered_bgra};
-use crate::dpi::monitor_dpi_for_window;
+use crate::dpi::{monitor_dpi_for_point, monitor_dpi_for_window};
 use crate::error::WinError;
 
 const VK_ESCAPE: usize = 0x1B;
@@ -233,10 +233,11 @@ impl UsageCardSurface {
         }
 
         let hwnd = self.window.hwnd();
-        let bitmap = self
-            .render(view, theme)
-            .map_err(WinError::into_render_failure)?;
         let anchor = anchor.unwrap_or_else(cursor_position);
+        let dpi = monitor_dpi_for_point(anchor);
+        let bitmap = self
+            .render_at_dpi(view, theme, dpi)
+            .map_err(WinError::into_render_failure)?;
         let rect = card_rect_for(anchor, &bitmap);
         unsafe {
             SetWindowPos(
@@ -275,7 +276,11 @@ impl UsageCardSurface {
         if !self.is_visible() {
             return Ok(());
         }
-        let bitmap = self.render(view, theme)?;
+        let dpi = self
+            .anchor
+            .map(monitor_dpi_for_point)
+            .unwrap_or_else(|| monitor_dpi_for_window(self.window.hwnd()));
+        let bitmap = self.render_at_dpi(view, theme, dpi)?;
         let size = (bitmap.width as i32, bitmap.height as i32);
         let rect = match (self.last_rect, self.anchor) {
             (Some(rect), _) if (rect.width(), rect.height()) == size => rect,
@@ -284,9 +289,13 @@ impl UsageCardSurface {
         self.present(bitmap, rect)
     }
 
-    /// Draw `view` at the DPI of the card's monitor.
-    fn render(&self, view: &UsageCardView, theme: ThemeMode) -> Result<BgraBitmap, WinError> {
-        let dpi = monitor_dpi_for_window(self.window.hwnd());
+    /// Draw `view` at `dpi`.
+    fn render_at_dpi(
+        &self,
+        view: &UsageCardView,
+        theme: ThemeMode,
+        dpi: u32,
+    ) -> Result<BgraBitmap, WinError> {
         render_usage_card(&self.renderer, view, dpi, theme)
     }
 

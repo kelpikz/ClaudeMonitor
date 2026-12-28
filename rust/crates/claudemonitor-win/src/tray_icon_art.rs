@@ -142,8 +142,8 @@ pub fn render_tray_icon_bitmap(
 
 /// Convert a premultiplied BGRA bitmap into an owned Win32 32bpp alpha `HICON`.
 ///
-/// Windows blends 32bpp alpha icons using premultiplied RGB (`AC_SRC_ALPHA`), so the
-/// premultiplied Direct2D pixels are copied directly into the DIB section.
+/// Windows multiplies RGB by alpha when drawing a 32bpp `HICON` via `DrawIconEx` / Explorer,
+/// so the premultiplied Direct2D pixels are un-premultiplied to straight BGRA before copying.
 pub fn hicon_from_bgra(bitmap: &BgraBitmap) -> Result<OwnedHicon, WinError> {
     if bitmap.width == 0 || bitmap.height == 0 {
         return Err(WinError::InvalidArgument(
@@ -151,8 +151,9 @@ pub fn hicon_from_bgra(bitmap: &BgraBitmap) -> Result<OwnedHicon, WinError> {
         ));
     }
 
+    let straight_bgra = bitmap.to_bgra_straight();
     let expected = (bitmap.width as usize) * (bitmap.height as usize) * 4;
-    if bitmap.pixels.len() != expected {
+    if straight_bgra.len() != expected {
         return Err(WinError::InvalidArgument(
             "bitmap pixel buffer length mismatch".to_string(),
         ));
@@ -197,7 +198,7 @@ pub fn hicon_from_bgra(bitmap: &BgraBitmap) -> Result<OwnedHicon, WinError> {
     };
 
     unsafe {
-        ptr::copy_nonoverlapping(bitmap.pixels.as_ptr(), bits.cast::<u8>(), expected);
+        ptr::copy_nonoverlapping(straight_bgra.as_ptr(), bits.cast::<u8>(), expected);
     }
 
     let mask_bmp = unsafe { CreateBitmap(bitmap.width as i32, bitmap.height as i32, 1, 1, None) };

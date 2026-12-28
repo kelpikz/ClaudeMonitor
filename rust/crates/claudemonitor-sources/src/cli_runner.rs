@@ -235,7 +235,7 @@ fn resume_process_threads(pid: u32) -> std::io::Result<()> {
                     }
                     if prev == u32::MAX {
                         last_err = Some(std::io::Error::last_os_error());
-                    } else {
+                    } else if prev > 0 {
                         resumed += 1;
                     }
                 }

@@ -90,14 +90,17 @@ pub fn failed_fetch(provider: ProviderId, now: DateTime<Utc>) -> Msg {
 /// The result of a CLI run that ended without a reply.
 pub fn failed_nudge(
     provider: ProviderId,
+    reason: Option<NudgeReason>,
     manual: bool,
     detail: String,
     finished_at: DateTime<Utc>,
 ) -> Msg {
+    let reply = failed_reply(detail, None);
+    crate::logging::log_nudge_result(provider, reason, manual, &reply);
     Msg::NudgeFinished {
         provider,
         manual,
-        reply: failed_reply(detail, None),
+        reply,
         finished_at,
     }
 }

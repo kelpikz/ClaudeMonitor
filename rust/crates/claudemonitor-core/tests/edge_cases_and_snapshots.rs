@@ -675,7 +675,7 @@ fn session_logs_pricing_and_projects_edge_cases() {
         cache_write_long_tokens: 1_000_000,
         service_tier: None,
         turn_id: None,
-        reconciled_mirror: false,
+        reconciled_mirror: None,
         is_main_copy: true,
     };
     let c_1h = price_usage(&claude_long_write).unwrap();

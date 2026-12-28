@@ -596,7 +596,7 @@ mod tests {
             cache_write_long_tokens: 0,
             service_tier: None,
             turn_id: None,
-            reconciled_mirror: false,
+            reconciled_mirror: None,
             is_main_copy: true,
         }
     }

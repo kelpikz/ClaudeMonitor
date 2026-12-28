@@ -278,31 +278,50 @@ fn claude_starburst_has_eleven_rays_and_no_holes_where_they_overlap() {
 #[test]
 fn copy_text_to_clipboard_writes_and_reads_back_unicode_text() {
     use claudemonitor_win::platform::copy_text_to_clipboard;
+    use std::time::Duration;
     use windows::Win32::Foundation::HGLOBAL;
-    use windows::Win32::System::DataExchange::{CloseClipboard, GetClipboardData, OpenClipboard};
+    use windows::Win32::System::DataExchange::{
+        CloseClipboard, CountClipboardFormats, GetClipboardData, IsClipboardFormatAvailable,
+        OpenClipboard,
+    };
     use windows::Win32::System::Memory::{GlobalLock, GlobalUnlock};
 
     const CF_UNICODETEXT: u32 = 13;
 
+    // If the clipboard currently holds non-text data (e.g. an image or file list), do not
+    // overwrite the developer's clipboard during an automated test run.
+    let has_non_text = unsafe {
+        let count = CountClipboardFormats();
+        count > 0 && IsClipboardFormatAvailable(CF_UNICODETEXT).is_err()
+    };
+    if has_non_text {
+        return;
+    }
+
     let read_clipboard = || -> Option<String> {
-        unsafe {
-            OpenClipboard(None).ok()?;
-            let text = GetClipboardData(CF_UNICODETEXT).ok().and_then(|handle| {
-                let ptr = GlobalLock(HGLOBAL(handle.0)) as *const u16;
-                if ptr.is_null() {
-                    return None;
-                }
-                let mut len = 0usize;
-                while *ptr.add(len) != 0 {
-                    len += 1;
-                }
-                let value = String::from_utf16_lossy(std::slice::from_raw_parts(ptr, len));
-                let _ = GlobalUnlock(HGLOBAL(handle.0));
-                Some(value)
-            });
-            let _ = CloseClipboard();
-            text
+        for _ in 0..10 {
+            if unsafe { OpenClipboard(None) }.is_ok() {
+                let text = unsafe {
+                    GetClipboardData(CF_UNICODETEXT).ok().and_then(|handle| {
+                        let ptr = GlobalLock(HGLOBAL(handle.0)) as *const u16;
+                        if ptr.is_null() {
+                            return None;
+                        }
+                        let mut len = 0usize;
+                        while *ptr.add(len) != 0 {
+                            len += 1;
+                        }
+                        let value = String::from_utf16_lossy(std::slice::from_raw_parts(ptr, len));
+                        let _ = GlobalUnlock(HGLOBAL(handle.0));
+                        Some(value)
+                    })
+                };
+                let _ = unsafe { CloseClipboard() };
+                return text;
+            }
+            std::thread::sleep(Duration::from_millis(10));
         }
+        None
     };
 
     let previous = read_clipboard();

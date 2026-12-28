@@ -131,7 +131,7 @@ fn record(session: &str, tokens: u64) -> UsageRecord {
         cache_write_long_tokens: 7,
         service_tier: Some("priority".to_string()),
         turn_id: Some("turn-1".to_string()),
-        reconciled_mirror: false,
+        reconciled_mirror: None,
         is_main_copy: true,
     }
 }

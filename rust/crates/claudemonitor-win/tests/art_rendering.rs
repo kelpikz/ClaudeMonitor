@@ -468,74 +468,90 @@ fn two_stacked_rows_fit_short_taskbars() {
 }
 
 #[test]
-fn hicon_from_bgra_preserves_premultiplied_alpha_edges() {
+fn hicon_from_bgra_blends_without_double_premultiplication_on_black_and_white() {
+    use claudemonitor_win::d2d::BgraBitmap;
     use std::ffi::c_void;
     use windows::Win32::Graphics::Gdi::{
-        BI_RGB, BITMAPINFO, BITMAPINFOHEADER, DIB_RGB_COLORS, DeleteObject, GetDC, GetDIBits,
-        ReleaseDC,
+        BI_RGB, BITMAPINFO, BITMAPINFOHEADER, CreateCompatibleDC, CreateDIBSection, DIB_RGB_COLORS,
+        DeleteDC, DeleteObject, GdiFlush, SelectObject,
     };
-    use windows::Win32::UI::WindowsAndMessaging::{GetIconInfo, ICONINFO};
+    use windows::Win32::UI::WindowsAndMessaging::{DI_NORMAL, DrawIconEx};
 
-    let renderer = D2dRenderer::new().expect("init D2D");
-    let view = TrayView {
-        icon_color: IconColor::Green,
-        badge_remaining_pct: Some(85),
-        tooltip: "Claude: 85% left".into(),
-        status_lines: vec!["Claude: 85% left".into()],
-    };
-    let size = tray_icon_size_for_dpi(144);
-    let bitmap = render_tray_icon_bitmap(&renderer, &view, size).expect("render tray bitmap");
-    let hicon = hicon_from_bgra(&bitmap).expect("create HICON");
+    // Premultiplied white at alpha=128 is (128, 128, 128, 128) in BgraBitmap.
+    // Drawn over black it must produce ~128 (0x80), and over white it must stay ~255 (0xFF).
+    // Premultiplied pixels passed directly into HICON would darken to ~64 on black and ~191 on white!
+    let size = 16u32;
+    let mut premul = vec![0u8; (size * size * 4) as usize];
+    for px in premul.as_chunks_mut::<4>().0 {
+        *px = [128, 128, 128, 128];
+    }
+    let hicon = hicon_from_bgra(&BgraBitmap {
+        width: size,
+        height: size,
+        pixels: premul,
+    })
+    .expect("create HICON");
 
-    let mut info = ICONINFO::default();
-    unsafe { GetIconInfo(hicon.raw(), &mut info) }.expect("GetIconInfo");
-
-    let mut bmi = BITMAPINFO {
-        bmiHeader: BITMAPINFOHEADER {
-            biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
-            biWidth: size as i32,
-            biHeight: -(size as i32),
-            biPlanes: 1,
-            biBitCount: 32,
-            biCompression: BI_RGB.0,
+    let draw_on_bg = |bg: u8| -> [u8; 4] {
+        let bmi = BITMAPINFO {
+            bmiHeader: BITMAPINFOHEADER {
+                biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
+                biWidth: size as i32,
+                biHeight: -(size as i32),
+                biPlanes: 1,
+                biBitCount: 32,
+                biCompression: BI_RGB.0,
+                ..Default::default()
+            },
             ..Default::default()
-        },
-        ..Default::default()
+        };
+        let mut bits: *mut c_void = std::ptr::null_mut();
+        unsafe {
+            let dc = CreateCompatibleDC(None);
+            let dib = CreateDIBSection(Some(dc), &bmi, DIB_RGB_COLORS, &mut bits, None, 0).unwrap();
+            let old = SelectObject(dc, dib.into());
+            let slice =
+                std::slice::from_raw_parts_mut(bits.cast::<u8>(), (size * size * 4) as usize);
+            for px in slice.as_chunks_mut::<4>().0 {
+                *px = [bg, bg, bg, 255];
+            }
+            DrawIconEx(
+                dc,
+                0,
+                0,
+                hicon.raw(),
+                size as i32,
+                size as i32,
+                0,
+                None,
+                DI_NORMAL,
+            )
+            .expect("DrawIconEx");
+            let _ = GdiFlush();
+            let center_idx = ((size / 2 * size + size / 2) * 4) as usize;
+            let sample = [
+                slice[center_idx],
+                slice[center_idx + 1],
+                slice[center_idx + 2],
+                slice[center_idx + 3],
+            ];
+            SelectObject(dc, old);
+            let _ = DeleteObject(dib.into());
+            let _ = DeleteDC(dc);
+            sample
+        }
     };
-    let mut pixels = vec![0u8; (size * size * 4) as usize];
-    let dc = unsafe { GetDC(None) };
-    let lines = unsafe {
-        GetDIBits(
-            dc,
-            info.hbmColor,
-            0,
-            size,
-            Some(pixels.as_mut_ptr().cast::<c_void>()),
-            &mut bmi,
-            DIB_RGB_COLORS,
-        )
-    };
-    unsafe {
-        let _ = ReleaseDC(None, dc);
-        let _ = DeleteObject(info.hbmColor.into());
-        let _ = DeleteObject(info.hbmMask.into());
-    }
-    assert_eq!(lines, size as i32);
 
-    let translucent: Vec<&[u8; 4]> = pixels
-        .as_chunks::<4>()
-        .0
-        .iter()
-        .filter(|px| px[3] > 0 && px[3] < 255)
-        .collect();
+    let on_black = draw_on_bg(0);
+    let on_white = draw_on_bg(255);
     assert!(
-        !translucent.is_empty(),
-        "rounded tray tile must have antialiased translucent pixels"
+        (on_black[0] as i32 - 128).abs() <= 4
+            && (on_black[1] as i32 - 128).abs() <= 4
+            && (on_black[2] as i32 - 128).abs() <= 4,
+        "straight-alpha HICON on black must blend to ~128, got {on_black:?}"
     );
-    for px in translucent {
-        assert!(
-            px[0] <= px[3] && px[1] <= px[3] && px[2] <= px[3],
-            "HICON pixel must remain premultiplied BGRA (channel <= alpha), got {px:?}"
-        );
-    }
+    assert!(
+        on_white[0] >= 250 && on_white[1] >= 250 && on_white[2] >= 250,
+        "straight-alpha HICON on white must stay ~255 (no dark fringe), got {on_white:?}"
+    );
 }

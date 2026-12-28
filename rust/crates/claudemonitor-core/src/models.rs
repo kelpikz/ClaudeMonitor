@@ -492,9 +492,9 @@ pub struct UsageRecord {
     /// Codex turn that made the request, used to match a ledger row to its counter.
     #[serde(default)]
     pub turn_id: Option<String>,
-    /// True once a Codex ledger record has already consumed its matching counter mirror.
+    /// Counter `response_id` already consumed by this Codex ledger record, if any.
     #[serde(default)]
-    pub reconciled_mirror: bool,
+    pub reconciled_mirror: Option<String>,
     pub is_main_copy: bool,
 }
 

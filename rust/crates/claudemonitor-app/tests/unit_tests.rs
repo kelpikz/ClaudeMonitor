@@ -399,7 +399,7 @@ fn a_panic_is_written_to_the_log() {
 
 /// Failure message that carries its reason, so a test can read it.
 fn nudge_failure(reason: String) -> Msg {
-    workers::failed_nudge(ProviderId::Codex, true, reason, sample_time())
+    workers::failed_nudge(ProviderId::Codex, None, true, reason, sample_time())
 }
 
 #[test]
