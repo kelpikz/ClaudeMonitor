@@ -24,9 +24,12 @@ serde_json = "1"
 thiserror = "2"
 toml = "0.8"
 tracing = "0.1"
-tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
+tracing-subscriber = { version = "0.3", default-features = false, features = ["fmt", "smallvec", "tracing-log"] }
 ureq = { version = "3", features = ["json"] }
-rusqlite = { version = "0.32", features = ["bundled"] }
+rusqlite = "0.32"
+# `in_gecko` means "the user of this crate links SQLite". claudemonitor-sources/build.rs links
+# the one that Windows supplies.
+libsqlite3-sys = { version = "0.30", features = ["in_gecko"] }
 png = "0.18"
 slint = { version = "1", default-features = false, features = ["compat-1-2", "std", "backend-winit", "renderer-software"] }
 slint-build = "1"
@@ -56,3 +59,20 @@ windows = { version = "0.62", features = [
 insta = { version = "1", features = ["json"] }
 proptest = "1"
 tempfile = "3"
+
+# The release executable is made as small as possible. `panic = "abort"` saves 2 MB, but a panic
+# then closes the application after the panic hook logs it: each `catch_unwind` works only in
+# debug and test builds. Remove that line to keep the application running after a panic.
+[profile.release]
+panic = "abort"
+opt-level = "z"
+lto = "fat"
+codegen-units = 1
+strip = "symbols"
+
+# Smaller stand-ins for parts that Slint always asks for. See rust/vendor/README.md.
+[patch.crates-io]
+gif = { path = "vendor/gif" }
+icu_segmenter_data = { path = "vendor/icu_segmenter_data" }
+image-webp = { path = "vendor/image-webp" }
+zune-jpeg = { path = "vendor/zune-jpeg" }

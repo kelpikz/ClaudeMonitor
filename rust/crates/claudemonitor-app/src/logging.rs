@@ -7,7 +7,11 @@ use std::sync::{Arc, Mutex};
 
 use claudemonitor_core::models::{CliReply, NudgeReason, ProviderId, Reading};
 use claudemonitor_sources::config_store::app_data_dir;
+use tracing::level_filters::LevelFilter;
+use tracing_subscriber::filter::Targets;
 use tracing_subscriber::fmt::MakeWriter;
+use tracing_subscriber::layer::SubscriberExt;
+use tracing_subscriber::util::SubscriberInitExt;
 
 /// Maximum size of the active log file before rotation (1 MiB).
 pub const MAX_LOG_BYTES: u64 = 1024 * 1024;
@@ -167,16 +171,25 @@ impl<'a> MakeWriter<'a> for SharedRotatingWriter {
 pub fn init_logging(log_path: PathBuf) -> io::Result<()> {
     let writer = RotatingFileWriter::new(log_path, MAX_LOG_BYTES, LOG_BACKUP_COUNT)?;
     let make_writer = SharedRotatingWriter::new(writer);
-    let filter = tracing_subscriber::EnvFilter::try_from_default_env()
-        .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info"));
-
-    let _ = tracing_subscriber::fmt()
-        .with_env_filter(filter)
+    let directives = std::env::var("RUST_LOG").ok();
+    let file_layer = tracing_subscriber::fmt::layer()
         .with_ansi(false)
         .with_target(false)
-        .with_writer(make_writer)
+        .with_writer(make_writer);
+
+    let _ = tracing_subscriber::registry()
+        .with(log_filter(directives.as_deref()))
+        .with(file_layer)
         .try_init();
     Ok(())
+}
+
+/// Read `RUST_LOG` directives such as `warn,claudemonitor_app=debug`.
+/// Without valid directives, log INFO and above.
+pub fn log_filter(directives: Option<&str>) -> Targets {
+    directives
+        .and_then(|text| text.parse().ok())
+        .unwrap_or_else(|| Targets::new().with_default(LevelFilter::INFO))
 }
 
 /// Log every panic before the usual handler sees it.

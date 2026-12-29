@@ -45,6 +45,9 @@ claudemonitor/
 tests/          — pytest suite (run via uv run pytest)
 tools/          — extract_codex_glyph.py: pulls the OpenAI mark into the committed mask.
                   Every size and tone is drawn from that mask at run time
+                  slim_icu_segmenter_data.py: makes the small word-list crate in rust/vendor
+rust/build-smallest.cmd — builds the smallest release executable of the Rust app
+rust/vendor/    — smaller stand-ins for library parts that Slint always asks for; see its README
 run.py          — one-liner PyInstaller entry point (don't run directly; use uv run dev)
 _scripts.py     — build script called by uv run build
 docs/

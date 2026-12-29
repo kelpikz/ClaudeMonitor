@@ -1,0 +1,12 @@
+# Stands in for the real zune-jpeg, which adds about 0.3 MB to the executable. Slint always asks
+# for a JPEG decoder, but this application has no JPEG images. It holds only the functions that
+# `image` and `resvg` call.
+[package]
+name = "zune-jpeg"
+version = "0.5.19"
+edition = "2024"
+license = "MIT"
+publish = false
+
+[dependencies]
+zune-core = "0.5"

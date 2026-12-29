@@ -1,0 +1,9 @@
+# Stands in for the real image-webp, which adds about 80 KB to the executable. Slint always asks
+# for a WebP decoder, but this application has no WebP images. It holds only the functions that
+# `resvg` calls.
+[package]
+name = "image-webp"
+version = "0.2.5"
+edition = "2024"
+license = "MIT"
+publish = false

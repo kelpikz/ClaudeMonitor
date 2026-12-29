@@ -7,6 +7,7 @@ license.workspace = true
 [dependencies]
 claudemonitor-core.workspace = true
 chrono.workspace = true
+libsqlite3-sys.workspace = true
 rusqlite.workspace = true
 serde.workspace = true
 serde_json.workspace = true
