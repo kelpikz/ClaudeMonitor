@@ -266,7 +266,7 @@ fn project_rows_filters_by_provider_and_formats_cost_and_tokens() {
 
 #[test]
 fn the_built_executable_declares_windows_8_to_11_and_per_monitor_dpi() {
-    let bytes = fs::read(env!("CARGO_BIN_EXE_claudemonitor-app")).unwrap();
+    let bytes = fs::read(env!("CARGO_BIN_EXE_ClaudeMonitor")).unwrap();
     let exe = String::from_utf8_lossy(&bytes);
     for text in [
         "{8e0f7a12-bfb3-4fe8-b9a5-48fd50a15a9a}",

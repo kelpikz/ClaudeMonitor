@@ -310,3 +310,11 @@ fn the_usage_filter_follows_the_choice_and_not_the_older_report() {
     assert_eq!(h.dialog.window().get_usage_window_index(), 0);
     assert_eq!(h.dialog.window().get_usage_period_index(), 0);
 }
+
+#[test]
+fn settings_window_carries_the_application_icon() {
+    let h = Harness::open_default();
+    let size = h.dialog.window().get_app_icon().size();
+    assert_eq!(size.width, 64);
+    assert_eq!(size.height, 64);
+}

@@ -6,6 +6,7 @@
 
 slint::include_modules!();
 
+pub mod app_icon;
 pub mod inbox;
 pub mod live;
 pub mod logging;
@@ -15,6 +16,7 @@ pub mod settings_bridge;
 pub mod settings_dialog;
 pub mod surfaces;
 pub mod timer;
+pub mod win_resource;
 pub mod workers;
 pub mod writer;
 
