@@ -134,8 +134,12 @@ fn e2e_happy_path_from_claude_and_codex_cli_protocols_to_rendered_ui_and_poll_js
         tmp.path(),
         "claude-ok",
         &[
-            &[r#"{"type":"control_response","response":{"subtype":"success","request_id":"cm-init","response":{"account":{"email":"a@b.com","subscriptionType":"Claude Pro"}}}}"#],
-            &[r#"{"type":"control_response","response":{"subtype":"success","request_id":"cm-usage","response":{"rate_limits_available":true,"rate_limits":{"five_hour":{"utilization":20,"utilization_precise":20.0,"resets_at":"2026-12-28T15:00:00Z"},"seven_day":{"utilization":35,"utilization_precise":35.0,"resets_at":"2027-01-02T12:00:00Z"}}}}}"#],
+            &[
+                r#"{"type":"control_response","response":{"subtype":"success","request_id":"cm-init","response":{"account":{"email":"a@b.com","subscriptionType":"Claude Pro"}}}}"#,
+            ],
+            &[
+                r#"{"type":"control_response","response":{"subtype":"success","request_id":"cm-usage","response":{"rate_limits_available":true,"rate_limits":{"five_hour":{"utilization":20,"utilization_precise":20.0,"resets_at":"2026-12-28T15:00:00Z"},"seven_day":{"utilization":35,"utilization_precise":35.0,"resets_at":"2027-01-02T12:00:00Z"}}}}}"#,
+            ],
         ],
     );
     let codex_cmd = write_fake_cli(
@@ -144,9 +148,13 @@ fn e2e_happy_path_from_claude_and_codex_cli_protocols_to_rendered_ui_and_poll_js
         &[
             &[r#"{"id":1,"result":{"userAgent":"codex-cli/0.180.0"}}"#],
             &[],
-            &[r#"{"id":2,"result":{"account":{"type":"chatgpt","planType":"plus"},"requiresOpenaiAuth":true}}"#],
+            &[
+                r#"{"id":2,"result":{"account":{"type":"chatgpt","planType":"plus"},"requiresOpenaiAuth":true}}"#,
+            ],
             &[r#"{"id":3,"result":{"config":{"model_provider":"openai"}}}"#],
-            &[r#"{"id":4,"result":{"rateLimits":{"limitId":"codex","planType":"plus","primary":{"usedPercent":60,"windowDurationMins":300,"resetsAt":1798470000},"secondary":{"usedPercent":10,"windowDurationMins":10080,"resetsAt":1799000000}}}}"#],
+            &[
+                r#"{"id":4,"result":{"rateLimits":{"limitId":"codex","planType":"plus","primary":{"usedPercent":60,"windowDurationMins":300,"resetsAt":1798470000},"secondary":{"usedPercent":10,"windowDurationMins":10080,"resetsAt":1799000000}}}}"#,
+            ],
         ],
     );
 
@@ -190,9 +198,17 @@ fn e2e_happy_path_from_claude_and_codex_cli_protocols_to_rendered_ui_and_poll_js
     let taskbar = captured.taskbar.as_ref().expect("taskbar rendered");
     assert_eq!(taskbar.segments.len(), 2);
     assert_eq!(taskbar.segments[0].provider, ProviderId::Claude);
-    assert!(taskbar.segments[0].text.contains("80%"), "claude taskbar={:?}", taskbar.segments[0].text);
+    assert!(
+        taskbar.segments[0].text.contains("80%"),
+        "claude taskbar={:?}",
+        taskbar.segments[0].text
+    );
     assert_eq!(taskbar.segments[1].provider, ProviderId::Codex);
-    assert!(taskbar.segments[1].text.contains("40%"), "codex taskbar={:?}", taskbar.segments[1].text);
+    assert!(
+        taskbar.segments[1].text.contains("40%"),
+        "codex taskbar={:?}",
+        taskbar.segments[1].text
+    );
 
     let card = captured.card.as_ref().expect("usage card rendered");
     assert_eq!(card.providers.len(), 2);
@@ -221,8 +237,12 @@ fn e2e_edge_cases_render_exact_user_visible_errors() {
         tmp.path(),
         "claude-bad",
         &[
-            &[r#"{"type":"control_response","response":{"subtype":"success","request_id":"cm-init","response":{"account":{"email":"a@b.com"}}}}"#],
-            &[r#"{"type":"control_response","response":{"subtype":"success","request_id":"cm-usage","response":{"rate_limits_available":true,"rate_limits":{"five_hour":{"utilization":"corrupt"}}}}}"#],
+            &[
+                r#"{"type":"control_response","response":{"subtype":"success","request_id":"cm-init","response":{"account":{"email":"a@b.com"}}}}"#,
+            ],
+            &[
+                r#"{"type":"control_response","response":{"subtype":"success","request_id":"cm-usage","response":{"rate_limits_available":true,"rate_limits":{"five_hour":{"utilization":"corrupt"}}}}}"#,
+            ],
         ],
     );
     let codex_unauth = write_fake_cli(

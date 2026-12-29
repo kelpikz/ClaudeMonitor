@@ -121,7 +121,10 @@ pub fn claude_probe_args(has_managed_mcp: bool) -> Vec<String> {
 /// Build the environment overrides applied to Claude CLI probes, matching T3 Code.
 pub fn claude_probe_env_changes() -> Vec<EnvChange> {
     let mut changes = vec![
-        EnvChange::Set("ENABLE_CLAUDEAI_MCP_SERVERS".to_string(), "false".to_string()),
+        EnvChange::Set(
+            "ENABLE_CLAUDEAI_MCP_SERVERS".to_string(),
+            "false".to_string(),
+        ),
         EnvChange::Set("CLAUDE_CODE_AUTO_CONNECT_IDE".to_string(), "0".to_string()),
         EnvChange::Set(
             "CLAUDE_CODE_IDE_SKIP_AUTO_INSTALL".to_string(),
@@ -490,10 +493,11 @@ impl ClaudeCliSource {
         let args = claude_probe_args(has_any_managed_mcp_config(&self.managed_mcp_paths));
         let env_changes = claude_probe_env_changes();
 
-        let mut session = JsonLineSession::spawn(&self.program, &args, &env_changes).map_err(|err| {
-            tracing::warn!(program = %self.program, error = %err, "claude CLI spawn failed");
-            classify_session_error(&err)
-        })?;
+        let mut session =
+            JsonLineSession::spawn(&self.program, &args, &env_changes).map_err(|err| {
+                tracing::warn!(program = %self.program, error = %err, "claude CLI spawn failed");
+                classify_session_error(&err)
+            })?;
 
         let result = self.run_control_exchange(&mut session, deadline);
         session.close();
@@ -514,7 +518,9 @@ impl ClaudeCliSource {
             })?;
 
         let init_msg = session
-            .recv_json_until(deadline, |msg| is_control_response_for(msg, INIT_REQUEST_ID))
+            .recv_json_until(deadline, |msg| {
+                is_control_response_for(msg, INIT_REQUEST_ID)
+            })
             .map_err(|err| {
                 tracing::warn!(error = %err, "claude initialize response failed");
                 classify_session_error(&err)
@@ -538,7 +544,9 @@ impl ClaudeCliSource {
             })?;
 
         let usage_msg = session
-            .recv_json_until(deadline, |msg| is_control_response_for(msg, USAGE_REQUEST_ID))
+            .recv_json_until(deadline, |msg| {
+                is_control_response_for(msg, USAGE_REQUEST_ID)
+            })
             .map_err(|err| {
                 tracing::warn!(error = %err, "claude get_usage response failed");
                 classify_session_error(&err)
@@ -605,8 +613,8 @@ mod tests {
 
     #[test]
     fn default_model_trims_or_returns_empty() {
-        let set = ClaudeCliSource::default()
-            .with_default_model_env(Some("  claude-sonnet-5  ".into()));
+        let set =
+            ClaudeCliSource::default().with_default_model_env(Some("  claude-sonnet-5  ".into()));
         assert_eq!(set.default_model(), "claude-sonnet-5");
 
         let unset = ClaudeCliSource::default().with_default_model_env(None);

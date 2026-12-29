@@ -10,12 +10,12 @@ use std::time::{Duration, Instant};
 
 use serde_json::Value;
 
-use crate::cli_runner::{quiet_nudge_dir, resolve_executable};
 #[cfg(windows)]
 use crate::cli_runner::{
     CLEANUP_LIMIT, CREATE_NO_WINDOW, CREATE_SUSPENDED, JobObjectGuard, kill_process_tree,
     resume_process_threads, wait_for_child_with_timeout,
 };
+use crate::cli_runner::{quiet_nudge_dir, resolve_executable};
 
 /// Maximum consecutive non-JSON stdout lines tolerated before failing the session.
 pub const MAX_CONSECUTIVE_STRAY_LINES: usize = 100;

@@ -514,9 +514,7 @@ fn rpc_call(
     request: &Value,
     deadline: Instant,
 ) -> Result<Value, RpcCallError> {
-    session
-        .send_json(request)
-        .map_err(RpcCallError::Session)?;
+    session.send_json(request).map_err(RpcCallError::Session)?;
     let response = session
         .recv_json_until(deadline, |msg| is_jsonrpc_response_for(msg, id))
         .map_err(RpcCallError::Session)?;
@@ -605,7 +603,9 @@ impl CodexCliSource {
     }
 
     /// Spawn `codex app-server` and run the JSON-RPC usage probe.
-    fn fetch_via_app_server(&self) -> Result<(Option<UsageWindow>, Option<UsageWindow>), FetchError> {
+    fn fetch_via_app_server(
+        &self,
+    ) -> Result<(Option<UsageWindow>, Option<UsageWindow>), FetchError> {
         let deadline = Instant::now() + self.timeout;
         let args = codex_app_server_args();
         let env_changes = codex_probe_env_changes();
@@ -789,10 +789,8 @@ command = "python"
         )
         .unwrap();
 
-        let source = CodexCliSource::from_codex_home(
-            tmp.path().to_path_buf(),
-            Arc::new(CliRunner::new()),
-        );
+        let source =
+            CodexCliSource::from_codex_home(tmp.path().to_path_buf(), Arc::new(CliRunner::new()));
         let servers = source.configured_mcp_servers();
         assert_eq!(
             servers,
