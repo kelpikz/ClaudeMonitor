@@ -10,6 +10,7 @@ members = [
 [workspace.package]
 version = "2.0.0-alpha.1"
 edition = "2024"
+rust-version = "1.95"
 license = "MIT"
 authors = ["ClaudeMonitor Contributors"]
 
@@ -63,6 +64,7 @@ tempfile = "3"
 # Optimize the release executable for size while keeping `panic = "unwind"` so `catch_unwind`
 # fault isolation in `workers.rs`, `writer.rs`, and `bridge.rs` stays active in release builds.
 [profile.release]
+panic = "unwind"
 opt-level = "z"
 lto = "fat"
 codegen-units = 1

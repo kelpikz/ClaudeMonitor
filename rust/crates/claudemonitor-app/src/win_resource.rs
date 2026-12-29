@@ -1,9 +1,9 @@
 //! Windows `.rc` resource script builder for embedding the application icon and `VS_VERSION_INFO`.
 //!
 //! Uses only `std` so both `build.rs` and unit tests can import this file directly without
-//! duplicating version parsing or resource escaping logic.
+//! duplicating version parsing, path normalization, or resource escaping logic.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 /// Metadata written into the executable's Windows `VS_VERSION_INFO` resource block.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -40,6 +40,24 @@ pub fn parse_version_quad(version: &str) -> Result<[u16; 4], String> {
     Ok(quad)
 }
 
+/// Return `true` when `version` carries a SemVer pre-release tag (a `-` before any `+` build metadata).
+pub fn is_prerelease_version(version: &str) -> bool {
+    let without_build = version.trim().split('+').next().unwrap_or_default();
+    without_build.contains('-')
+}
+
+/// Remove a Windows `\\?\` or `\\?\UNC\` verbatim path prefix so `rc.exe` accepts the path.
+pub fn strip_verbatim_prefix(path: &Path) -> PathBuf {
+    let raw = path.to_string_lossy();
+    if let Some(unc) = raw.strip_prefix(r"\\?\UNC\") {
+        PathBuf::from(format!(r"\\{unc}"))
+    } else if let Some(stripped) = raw.strip_prefix(r"\\?\") {
+        PathBuf::from(stripped)
+    } else {
+        path.to_path_buf()
+    }
+}
+
 /// Escape backslashes and double quotes for Windows resource compiler string literals.
 fn escape_rc_string(value: &str) -> String {
     let mut escaped = String::with_capacity(value.len());
@@ -63,6 +81,11 @@ pub fn render_resource_script(
         return Err("icon path must not be empty".to_string());
     }
     let [major, minor, patch, build] = parse_version_quad(meta.version)?;
+    let file_flags = if is_prerelease_version(meta.version) {
+        "0x2L"
+    } else {
+        "0x0L"
+    };
 
     let icon_escaped = escape_rc_string(&icon_str);
     let company = escape_rc_string(meta.company_name);
@@ -80,7 +103,7 @@ pub fn render_resource_script(
 FILEVERSION {major},{minor},{patch},{build}
 PRODUCTVERSION {major},{minor},{patch},{build}
 FILEFLAGSMASK 0x3fL
-FILEFLAGS 0x0L
+FILEFLAGS {file_flags}
 FILEOS 0x40004L
 FILETYPE 0x1L
 FILESUBTYPE 0x0L

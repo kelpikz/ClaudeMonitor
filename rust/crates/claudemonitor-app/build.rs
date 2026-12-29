@@ -45,7 +45,7 @@ fn embed_windows_resources() {
     let icon_path = crate_dir.join("../../assets/ClaudeMonitor.ico");
     let icon_path = fs::canonicalize(&icon_path).unwrap_or(icon_path);
     // Strip extended-length `\\?\` prefix so rc.exe accepts the quoted path reliably.
-    let icon_clean = strip_verbatim_prefix(&icon_path);
+    let icon_clean = win_resource::strip_verbatim_prefix(&icon_path);
     println!("cargo:rerun-if-changed={}", icon_clean.display());
 
     let meta = win_resource::VersionMetadata {
@@ -85,17 +85,16 @@ fn embed_windows_resources() {
     println!("cargo:rustc-link-arg-bins={}", res_path.display());
 }
 
-/// Remove a Windows `\\?\` verbatim prefix from `path` when present.
-fn strip_verbatim_prefix(path: &Path) -> PathBuf {
-    let raw = path.to_string_lossy();
-    if let Some(stripped) = raw.strip_prefix(r"\\?\") {
-        PathBuf::from(stripped)
-    } else {
-        path.to_path_buf()
+/// Return Windows SDK architecture subdirectories ordered with the build host first.
+fn sdk_arch_search_order() -> &'static [&'static str] {
+    match std::env::consts::ARCH {
+        "aarch64" => &["arm64", "x64", "x86"],
+        "x86" => &["x86"],
+        _ => &["x64", "x86", "arm64"],
     }
 }
 
-/// Locate Windows SDK `rc.exe` on `PATH` or under `Windows Kits\10\bin`.
+/// Locate Windows SDK `rc.exe` on `PATH` or under `%ProgramFiles(x86)%\Windows Kits\10\bin`.
 fn find_rc_exe() -> Option<PathBuf> {
     if let Ok(status) = Command::new("rc.exe").arg("/?").output()
         && status.status.code().is_some()
@@ -103,7 +102,10 @@ fn find_rc_exe() -> Option<PathBuf> {
         return Some(PathBuf::from("rc.exe"));
     }
 
-    let kits_bin = Path::new(r"C:\Program Files (x86)\Windows Kits\10\bin");
+    let program_files = std::env::var_os("ProgramFiles(x86)")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from(r"C:\Program Files (x86)"));
+    let kits_bin = program_files.join(r"Windows Kits\10\bin");
     let mut versions: Vec<PathBuf> = fs::read_dir(kits_bin)
         .ok()?
         .filter_map(|entry| entry.ok().map(|e| e.path()))
@@ -111,9 +113,11 @@ fn find_rc_exe() -> Option<PathBuf> {
     versions.sort();
     versions.reverse();
     for version_dir in versions {
-        let candidate = version_dir.join("x64").join("rc.exe");
-        if candidate.is_file() {
-            return Some(candidate);
+        for arch in sdk_arch_search_order() {
+            let candidate = version_dir.join(arch).join("rc.exe");
+            if candidate.is_file() {
+                return Some(candidate);
+            }
         }
     }
     None

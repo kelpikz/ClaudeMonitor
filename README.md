@@ -10,8 +10,7 @@
   <p>
     <img src="https://img.shields.io/badge/platform-Windows%2010%2F11-0078D4?logo=windows&logoColor=white" alt="Windows 10/11" />
     <img src="https://img.shields.io/github/license/kelpikz/ClaudeMonitor" alt="MIT license" />
-    <img src="https://img.shields.io/badge/tests-289%20passing-2ea043" alt="289 tests passing" />
-    <a href="https://slint.dev"><img src="https://img.shields.io/badge/UI-Made%20with%20Slint-2379F4" alt="Made with Slint" /></a>
+    <img src="https://img.shields.io/badge/tests-291%20passing-2ea043" alt="291 tests passing" />
   </p>
 </div>
 
@@ -19,10 +18,10 @@ ClaudeMonitor is a native Windows system-tray app written in Rust that tracks yo
 
 <table align="center">
   <tr>
-    <td align="center" width="25%"><strong>📦 Portable native exe</strong><br />One Rust/Direct2D executable.<br />No installer or Python required.</td>
+    <td align="center" width="25%"><strong>📦 Portable native exe</strong><br />One statically-linked Rust exe.<br />No installer or runtime required.</td>
     <td align="center" width="25%"><strong>🔐 Uses your CLIs</strong><br />Queries the local Claude Code<br />and Codex CLIs you already signed into.</td>
     <td align="center" width="25%"><strong>📊 Forecasts &amp; history</strong><br />Left-click usage card, burn-rate<br />forecast, history chart &amp; project costs.</td>
-    <td align="center" width="25%"><strong>🧪 Tested</strong><br />289 automated Rust tests<br />covering core, I/O, Win32 &amp; UI.</td>
+    <td align="center" width="25%"><strong>🧪 Tested</strong><br />Automated Rust test suite<br />covering core, I/O, Win32 &amp; UI.</td>
   </tr>
 </table>
 
@@ -38,12 +37,12 @@ ClaudeMonitor is a native Windows system-tray app written in Rust that tracks yo
 - **Left-click Usage Card:** Fluent Direct2D flyout anchored to the clicked monitor showing 5-hour and 7-day progress bars, reset times, a marker on the limiting window, and a burn-rate forecast (`"Empty at ..."` or `"Lasts until reset"`).
 - **Stacked taskbar usage label:** Per-pixel alpha Direct2D/DirectWrite label embedded in the Windows taskbar with automatic sibling-widget avoidance (such as TrafficMonitor) and Explorer-restart recovery.
 - **Desktop alerts & quiet hours:** Configurable low-limit thresholds, window-reset alerts, and local quiet hours.
-- **Lean CLI auto-refresh:** Optional per-provider automatic token renewal and idle 5-hour window wake with customizable model, effort, cooldown, **Copy command**, and **Run now**.
+- **Lean CLI auto-refresh:** On by default for each enabled provider — automatically renews expired tokens and wakes idle 5-hour windows with a small CLI request (which counts toward your allowance). Turn either switch off or customize model, effort, and cooldown in **Settings…** → **Providers**, or use **Copy command** and **Run now**.
 - **Usage history & per-project breakdown:** 24-hour / 7-day allowance history chart and 30-day per-project session, token, and estimated cost breakdown from local CLI logs (everything stays on your PC).
 
 ## Installation (Windows)
 
-ClaudeMonitor is distributed as a portable 64-bit Windows executable for **Windows 10 (1803 or later) and Windows 11**. It does not require an installer or runtime.
+ClaudeMonitor is distributed as a portable 64-bit Windows executable for **Windows 10 and Windows 11**. It statically links the Visual C++ runtime and does not require an installer or separate runtime.
 
 1. Install [Claude Code](https://docs.anthropic.com/en/docs/claude-code/overview) (`claude` on `PATH`) and sign in once. ClaudeMonitor queries Claude Code directly through its local CLI protocol; it never asks for an API key.
    To track Codex as well, install the [Codex CLI](https://developers.openai.com/codex/cli), run `codex login`, and enable Codex under **Settings…** → **Providers** (Codex tracking is off by default so users without Codex keep a clean green status).
@@ -73,7 +72,7 @@ If Windows SmartScreen warns about an unsigned release, verify that the executab
 
 ## Development
 
-Requires the Rust toolchain (`msvc` target) and Visual Studio 2022 Build Tools with the Windows 10/11 SDK (`rc.exe` and `winsqlite3.lib`). Use `rust\cargo-msvc.cmd` from shells that do not have `vcvars64.bat` loaded on `PATH`.
+Requires **Rust 1.95+** (`x86_64-pc-windows-msvc` target) and Visual Studio 2022 Build Tools with the Windows 10/11 SDK (`rc.exe` and `winsqlite3.lib`). Use `rust\cargo-msvc.cmd` from shells that do not have `vcvars64.bat` loaded on `PATH` (it also enables `+crt-static` so builds have no `VCRUNTIME140.dll` dependency).
 
 | Command | What it does |
 | --- | --- |
@@ -88,4 +87,10 @@ Logs are written to `%APPDATA%\claudemonitor\claudemonitor.log`. Set `RUST_LOG` 
 ## License & Attribution
 
 ClaudeMonitor is licensed under the [MIT License](LICENSE).
-The Settings window UI is built with [Slint](https://slint.dev) under the Slint Royalty-Free Desktop License.
+The Settings window UI is built with [Slint](https://slint.dev) under the Slint Royalty-free Desktop, Mobile, and Web Applications License 2.0.
+
+<p>
+  <a href="https://slint.dev">
+    <img src="https://raw.githubusercontent.com/slint-ui/slint/master/logo/MadeWithSlint-logo-whitebg.png" alt="Made with Slint" width="160" />
+  </a>
+</p>

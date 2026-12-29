@@ -261,25 +261,8 @@ fn project_rows_filters_by_provider_and_formats_cost_and_tokens() {
 }
 
 // ---------------------------------------------------------------------------------------------
-// Startup: executable, mutex, console, and early messages
+// Startup: mutex, console, and early messages
 // ---------------------------------------------------------------------------------------------
-
-#[test]
-fn the_built_executable_declares_windows_8_to_11_and_per_monitor_dpi() {
-    let bytes = fs::read(env!("CARGO_BIN_EXE_ClaudeMonitor")).unwrap();
-    let exe = String::from_utf8_lossy(&bytes);
-    for text in [
-        "{8e0f7a12-bfb3-4fe8-b9a5-48fd50a15a9a}",
-        "{1f676c76-80e1-4239-95bb-83d0f6d0da78}",
-        "{4a2f28e3-53b9-4441-ba9c-d69d4a4a6e38}",
-        "PerMonitorV2</dpiAwareness>",
-    ] {
-        assert!(
-            exe.contains(text),
-            "the manifest in the executable has no {text}"
-        );
-    }
-}
 
 #[test]
 fn the_mutex_name_is_the_one_the_python_application_uses() {

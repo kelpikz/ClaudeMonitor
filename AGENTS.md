@@ -18,6 +18,7 @@ rust/
   crates/
     claudemonitor-core/   — pure domain crate (zero Windows/I/O/UI deps):
       models.rs           — ProviderId, FetchError, UsageWindow, Reading, Display views, Allowance & Session types
+      view.rs             — cleaned ProviderView, burn-rate Forecast, limiting window, Tray/Taskbar/Card views
       config.rs           — typed Config + commented DEFAULT_TOML matching %APPDATA%\claudemonitor\config.toml
       state.rs            — pure reducer `reduce(&mut AppState, Msg, now, local_hm) -> Vec<Effect>`
       scheduler.rs        — per-provider PollScheduler with 429 Retry-After and exponential backoff
@@ -74,7 +75,7 @@ rust/
 tools/
   generate_app_icon.py    — regenerates rust/assets/ClaudeMonitor.ico and rust/assets/app_icon.png
   extract_codex_glyph.py  — extracts OpenAI mark into codex_glyph.png
-docs/
+docs/                     — local-only (gitignored in .gitignore):
   rewrite/plan.md         — Rust rewrite architecture and product decisions
   design-v1.md            — original v1 product spec
   agentNotes/             — session notes written after each task (see Bookkeeping below)
@@ -172,6 +173,7 @@ A nudge only needs one authenticated request, so `cli_command.rs` strips tools, 
 - **Tray `HICON` uses straight-alpha BGRA** (`bitmap.to_bgra_straight()`). Empirical `CreateIconIndirect` + `DrawIconEx` testing proved Windows multiplies RGB by alpha itself; premultiplied pixels cause dark fringes.
 - **Taskbar label & usage card use per-pixel alpha** (`UpdateLayeredWindow` with premultiplied BGRA from Direct2D and grayscale text antialiasing so ClearType never fringes against transparent taskbars).
 - **Executable resources (`build.rs`)**: `claudemonitor-app` builds `ClaudeMonitor.exe` with `claudemonitor.manifest` (Windows 8–11 `supportedOS` + `PerMonitorV2`), `rust/assets/ClaudeMonitor.ico`, and `VS_VERSION_INFO` compiled via Windows SDK `rc.exe`. `SettingsWindow` embeds `rust/assets/app_icon.png` via `app_icon.rs`.
+- **Static CRT linking (`+crt-static`)**: `rust/cargo-msvc.cmd` and `rust/.cargo/config.toml` enable `-C target-feature=+crt-static` on `x86_64-pc-windows-msvc` so `ClaudeMonitor.exe` never depends on `VCRUNTIME140.dll`.
 - **Keep `panic = "unwind"` in `[profile.release]`**: `workers.rs`, `writer.rs`, and `bridge.rs` rely on `catch_unwind` to isolate surface and background worker panics without killing the tray app.
 - **Adding a third provider**: add a variant to `ProviderId` in `claudemonitor-core/src/models.rs` (exhaustive matches force wording, config, CLI command, glyph, and UI wiring) and register a `ReadingSource` in `claudemonitor-sources`.
 

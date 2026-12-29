@@ -6,7 +6,7 @@ use slint::{Image, Rgba8Pixel, SharedPixelBuffer};
 /// Embedded 64×64 RGBA PNG of the ClaudeMonitor application icon.
 pub const APP_ICON_PNG_BYTES: &[u8] = include_bytes!("../../../assets/app_icon.png");
 
-/// Decode raw PNG bytes into a straight-alpha [`RgbaBitmap`].
+/// Decode an RGBA PNG payload into a straight-alpha [`RgbaBitmap`].
 pub fn decode_app_icon_rgba(bytes: &[u8]) -> Result<RgbaBitmap, String> {
     if bytes.is_empty() {
         return Err("PNG icon payload is empty".to_string());
@@ -28,34 +28,14 @@ pub fn decode_app_icon_rgba(bytes: &[u8]) -> Result<RgbaBitmap, String> {
     if info.width == 0 || info.height == 0 {
         return Err("PNG icon dimensions must be positive".to_string());
     }
-
-    let frame = &raw[..info.buffer_size()];
-    let pixel_count = (info.width as usize) * (info.height as usize);
-    let mut pixels = Vec::with_capacity(pixel_count * 4);
-    match info.color_type {
-        png::ColorType::Rgba => pixels.extend_from_slice(frame),
-        png::ColorType::Rgb => {
-            for rgb in frame.as_chunks::<3>().0 {
-                pixels.extend_from_slice(&[rgb[0], rgb[1], rgb[2], 255]);
-            }
-        }
-        png::ColorType::GrayscaleAlpha => {
-            for ga in frame.as_chunks::<2>().0 {
-                pixels.extend_from_slice(&[ga[0], ga[0], ga[0], ga[1]]);
-            }
-        }
-        png::ColorType::Grayscale => {
-            for &g in frame {
-                pixels.extend_from_slice(&[g, g, g, 255]);
-            }
-        }
-        other => return Err(format!("unsupported PNG color type: {other:?}")),
+    if info.color_type != png::ColorType::Rgba {
+        return Err(format!("expected RGBA PNG icon, got {:?}", info.color_type));
     }
 
     Ok(RgbaBitmap {
         width: info.width,
         height: info.height,
-        pixels,
+        pixels: raw[..info.buffer_size()].to_vec(),
     })
 }
 
