@@ -792,3 +792,26 @@ fn format_nudge_log_reports_tokens_cost_and_failure_reason() {
     assert!(line.contains("nudge codex (auto, renew_token) failed: Codex CLI timed out"));
     assert!(line.contains("duration=120.0s"));
 }
+
+#[test]
+fn log_filter_without_a_valid_directive_logs_info_and_above() {
+    use claudemonitor_app::logging::log_filter;
+    use tracing::Level;
+
+    for directives in [None, Some("app=not-a-level")] {
+        let filter = log_filter(directives);
+        assert!(filter.would_enable("claudemonitor_app", &Level::INFO));
+        assert!(!filter.would_enable("claudemonitor_app", &Level::DEBUG));
+    }
+}
+
+#[test]
+fn log_filter_reads_rust_log_directives() {
+    use claudemonitor_app::logging::log_filter;
+    use tracing::Level;
+
+    let filter = log_filter(Some("warn,claudemonitor_app=debug"));
+    assert!(filter.would_enable("claudemonitor_app::live", &Level::DEBUG));
+    assert!(filter.would_enable("winit", &Level::WARN));
+    assert!(!filter.would_enable("winit", &Level::INFO));
+}
