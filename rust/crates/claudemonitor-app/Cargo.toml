@@ -20,5 +20,4 @@ tracing-subscriber.workspace = true
 slint-build.workspace = true
 
 [dev-dependencies]
-icu_segmenter = { version = "2", default-features = false, features = ["compiled_data"] }
 tempfile.workspace = true

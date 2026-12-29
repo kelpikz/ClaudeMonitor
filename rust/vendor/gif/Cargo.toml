@@ -1,8 +1,0 @@
-# Stands in for the real gif crate. Slint always asks for a GIF decoder, but this application
-# has no GIF images. It holds only the functions that `resvg` calls.
-[package]
-name = "gif"
-version = "0.14.2"
-edition = "2024"
-license = "MIT"
-publish = false
