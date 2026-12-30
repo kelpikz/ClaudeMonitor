@@ -595,7 +595,7 @@ dependencies = [
 
 [[package]]
 name = "claudemonitor-app"
-version = "2.0.0-alpha.1"
+version = "2.0.0"
 dependencies = [
  "chrono",
  "claudemonitor-core",
@@ -612,7 +612,7 @@ dependencies = [
 
 [[package]]
 name = "claudemonitor-core"
-version = "2.0.0-alpha.1"
+version = "2.0.0"
 dependencies = [
  "chrono",
  "insta",
@@ -624,7 +624,7 @@ dependencies = [
 
 [[package]]
 name = "claudemonitor-sources"
-version = "2.0.0-alpha.1"
+version = "2.0.0"
 dependencies = [
  "chrono",
  "claudemonitor-core",
@@ -642,7 +642,7 @@ dependencies = [
 
 [[package]]
 name = "claudemonitor-win"
-version = "2.0.0-alpha.1"
+version = "2.0.0"
 dependencies = [
  "chrono",
  "claudemonitor-core",

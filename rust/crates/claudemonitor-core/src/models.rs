@@ -36,7 +36,7 @@ impl ProviderId {
     /// Online usage dashboard URL for this provider.
     pub const fn usage_url(self) -> &'static str {
         match self {
-            ProviderId::Claude => "https://console.anthropic.com/settings/usage",
+            ProviderId::Claude => "https://claude.ai/settings/usage",
             ProviderId::Codex => "https://chatgpt.com/codex/settings/usage",
         }
     }

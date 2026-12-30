@@ -978,3 +978,15 @@ fn provider_tray_taskbar_and_card_views_snapshot() {
     "###
     );
 }
+
+#[test]
+fn provider_usage_urls_point_to_subscription_usage_pages() {
+    assert_eq!(
+        ProviderId::Claude.usage_url(),
+        "https://claude.ai/settings/usage"
+    );
+    assert_eq!(
+        ProviderId::Codex.usage_url(),
+        "https://chatgpt.com/codex/settings/usage"
+    );
+}
