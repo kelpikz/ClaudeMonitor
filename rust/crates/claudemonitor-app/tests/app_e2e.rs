@@ -941,6 +941,7 @@ fn scenario_8_projects_scan_and_usage_filter_switch_load_from_local_stores() {
         LogRoots {
             claude: vec![claude_root.clone()],
             codex: vec![dir.path().join("no-codex")],
+            gemini: vec![dir.path().join("no-gemini")],
         },
     ));
 
@@ -978,8 +979,11 @@ fn scenario_8_projects_scan_and_usage_filter_switch_load_from_local_stores() {
     assert_eq!(all_rows[0].provider, "Claude");
     assert_eq!(all_rows[0].sessions, "1");
     assert_eq!(all_rows[0].tokens, "390");
-    assert_eq!(project_rows(&local, ProjectFilter::Claude).len(), 1);
-    assert!(project_rows(&local, ProjectFilter::Codex).is_empty());
+    assert_eq!(
+        project_rows(&local, ProjectFilter::Only(ProviderId::Claude)).len(),
+        1
+    );
+    assert!(project_rows(&local, ProjectFilter::Only(ProviderId::Codex)).is_empty());
 
     let first_report = runtime
         .state()

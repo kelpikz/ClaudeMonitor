@@ -175,6 +175,20 @@ fn spawn_stderr_tail_reader<R: Read + Send + 'static>(
     (tail, done_rx)
 }
 
+/// Apply environment changes to a command before it starts.
+pub(crate) fn apply_env_changes(command: &mut Command, env_changes: &[EnvChange]) {
+    for change in env_changes {
+        match change {
+            EnvChange::Set(key, value) => {
+                command.env(key, value);
+            }
+            EnvChange::Remove(key) => {
+                command.env_remove(key);
+            }
+        }
+    }
+}
+
 /// Build the configured [`Command`] for an interactive NDJSON CLI session.
 fn build_session_command(program: &str, args: &[String], env_changes: &[EnvChange]) -> Command {
     let mut command = Command::new(resolve_executable(program));
@@ -188,16 +202,7 @@ fn build_session_command(program: &str, args: &[String], env_changes: &[EnvChang
     if quiet_dir.is_dir() {
         command.current_dir(&quiet_dir);
     }
-    for change in env_changes {
-        match change {
-            EnvChange::Set(key, value) => {
-                command.env(key, value);
-            }
-            EnvChange::Remove(key) => {
-                command.env_remove(key);
-            }
-        }
-    }
+    apply_env_changes(&mut command, env_changes);
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;

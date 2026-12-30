@@ -8,6 +8,7 @@ use claudemonitor_core::models::{ProviderId, Reading};
 use crate::claude::ClaudeCliSource;
 use crate::cli_runner::CliRunner;
 use crate::codex::CodexCliSource;
+use crate::gemini::GeminiCliSource;
 
 /// External usage adapter for a single provider.
 ///
@@ -38,16 +39,17 @@ impl ProviderRegistry {
         }
     }
 
-    /// Create a registry populated with the built-in Claude and Codex CLI sources
+    /// Create a registry populated with the built-in CLI sources
     /// sharing `cli_runner`'s per-provider locks.
     pub fn with_cli_runner(cli_runner: Arc<CliRunner>) -> Self {
         let mut registry = Self::new();
         registry.register(Arc::new(ClaudeCliSource::new(Arc::clone(&cli_runner))));
-        registry.register(Arc::new(CodexCliSource::new(cli_runner)));
+        registry.register(Arc::new(CodexCliSource::new(Arc::clone(&cli_runner))));
+        registry.register(Arc::new(GeminiCliSource::new(cli_runner)));
         registry
     }
 
-    /// Create a registry populated with the built-in Claude and Codex CLI sources.
+    /// Create a registry populated with the built-in CLI sources.
     pub fn with_defaults() -> Self {
         Self::with_cli_runner(Arc::new(CliRunner::new()))
     }
@@ -171,11 +173,8 @@ mod tests {
     }
 
     #[test]
-    fn with_defaults_registers_both_builtin_providers() {
+    fn with_defaults_registers_every_builtin_provider() {
         let registry = ProviderRegistry::with_defaults();
-        assert_eq!(
-            registry.providers(),
-            vec![ProviderId::Claude, ProviderId::Codex]
-        );
+        assert_eq!(registry.providers(), ProviderId::ALL);
     }
 }

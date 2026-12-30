@@ -13,6 +13,7 @@ use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use claudemonitor_core::allowance::build_allowance_report;
 use claudemonitor_core::cli_command::{cli_arguments, parse_cli_reply};
 use claudemonitor_core::config::Config;
+use claudemonitor_core::gemini_log::merge_gemini_records;
 use claudemonitor_core::models::{
     AllowanceFilter, AllowancePeriod, CliReply, EffortLevel, FetchError, NudgeReason, ProviderId,
     Reading,
@@ -25,7 +26,7 @@ use claudemonitor_core::state::Msg;
 use claudemonitor_core::time::{Clock, ObservedAt};
 use claudemonitor_sources::{
     AllowanceHistoryStore, CliProcessOutput, CliRunner, SessionHistoryStore, claude_log_roots,
-    codex::configured_mcp_servers_from_config, codex_log_roots,
+    codex::configured_mcp_servers_from_config, codex_log_roots, gemini_conversation_roots,
 };
 
 use crate::inbox::Inbox;
@@ -206,7 +207,7 @@ impl RunGate {
 pub fn mcp_servers_for(provider: ProviderId, codex_config: &Path) -> Vec<String> {
     match provider {
         ProviderId::Codex => configured_mcp_servers_from_config(codex_config),
-        ProviderId::Claude => Vec::new(),
+        ProviderId::Claude | ProviderId::Gemini => Vec::new(),
     }
 }
 
@@ -256,19 +257,21 @@ impl CliProcess for LiveCliProcess<'_> {
     }
 }
 
-/// Local CLI JSONL log root directories for each provider.
+/// Local CLI log folders for each provider.
 #[derive(Debug, Clone)]
 pub struct LogRoots {
     pub claude: Vec<PathBuf>,
     pub codex: Vec<PathBuf>,
+    pub gemini: Vec<PathBuf>,
 }
 
 impl LogRoots {
-    /// Discover the standard Claude and Codex log roots on this machine.
+    /// Discover the standard log folders of every CLI on this machine.
     pub fn discover_default() -> Self {
         Self {
             claude: claude_log_roots(),
             codex: codex_log_roots(),
+            gemini: gemini_conversation_roots(),
         }
     }
 }
@@ -374,7 +377,7 @@ pub fn load_allowance_report(
     Msg::AllowanceLoaded(report)
 }
 
-/// Incrementally scan local Claude and Codex CLI logs and produce `Msg::LocalUsageLoaded`.
+/// Incrementally scan the local logs of every CLI and produce `Msg::LocalUsageLoaded`.
 pub fn scan_local_usage(store: &SessionHistoryStore, roots: &LogRoots, now: DateTime<Utc>) -> Msg {
     let mut all_records = Vec::new();
     let mut warnings = Vec::new();
@@ -401,6 +404,16 @@ pub fn scan_local_usage(store: &SessionHistoryStore, roots: &LogRoots, now: Date
         }
         Err(err) => {
             warnings.push(format!("Codex log scan failed: {err}"));
+        }
+    }
+
+    match store.scan_gemini_conversations(&roots.gemini) {
+        Ok(res) => {
+            all_records.extend(merge_gemini_records(res.records));
+            warnings.extend(res.warnings);
+        }
+        Err(err) => {
+            warnings.push(format!("Gemini log scan failed: {err}"));
         }
     }
 

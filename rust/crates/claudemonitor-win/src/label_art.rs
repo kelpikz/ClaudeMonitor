@@ -1,22 +1,26 @@
 //! Direct2D/DirectWrite per-pixel alpha taskbar usage label renderer.
 //!
-//! Draws stacked provider rows (one [`LabelSegment`] per row), each with its crisp
+//! Draws one [`LabelSegment`] per provider, at most two in a column, each with its crisp
 //! provider mark at exact band size and system UI text styled for light/dark taskbars
 //! and stale-data indication.
 
-use claudemonitor_core::models::{ProviderId, TaskbarLabelView, ThemeMode};
+use claudemonitor_core::models::{LabelSegment, ProviderId, TaskbarLabelView, ThemeMode};
 use windows::Win32::Graphics::Direct2D::Common::D2D_RECT_F;
 use windows::Win32::Graphics::DirectWrite::{
-    DWRITE_FONT_STYLE_ITALIC, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_WEIGHT_REGULAR,
-    DWRITE_PARAGRAPH_ALIGNMENT_CENTER, DWRITE_TEXT_ALIGNMENT_LEADING,
+    DWRITE_FONT_STYLE, DWRITE_FONT_STYLE_ITALIC, DWRITE_FONT_STYLE_NORMAL,
+    DWRITE_FONT_WEIGHT_REGULAR, DWRITE_PARAGRAPH_ALIGNMENT_CENTER, DWRITE_TEXT_ALIGNMENT_LEADING,
+    IDWriteTextFormat,
 };
 
 use crate::d2d::{
     BgraBitmap, CLAUDE_GLYPH_RGB, CODEX_DARK_THEME_RGB, CODEX_LIGHT_THEME_RGB, D2dRenderer,
+    GEMINI_GLYPH_RGB,
 };
 use crate::dpi::{scale_f32_for_dpi, scale_for_dpi};
 use crate::error::WinError;
 
+/// Most providers in one column. The next provider starts a new column.
+const MAX_ROWS_PER_COLUMN: usize = 2;
 const BASE_ICON_SIZE: i32 = 14;
 const BASE_LEFT_INSET: i32 = 6;
 const BASE_ICON_TEXT_GAP: i32 = 6;
@@ -38,6 +42,7 @@ pub const fn provider_glyph_rgb(provider: ProviderId, theme: ThemeMode) -> (u8, 
             ThemeMode::Dark => CODEX_DARK_THEME_RGB,
             ThemeMode::Light => CODEX_LIGHT_THEME_RGB,
         },
+        ProviderId::Gemini => GEMINI_GLYPH_RGB,
     }
 }
 
@@ -116,6 +121,87 @@ fn natural_height(rows: usize, dpi: u32) -> i32 {
         .max(16)
 }
 
+/// Return how many rows the tallest column has for `providers` providers.
+fn row_count(providers: usize) -> usize {
+    providers.min(MAX_ROWS_PER_COLUMN)
+}
+
+/// The two text formats of the label: upright for live rows, italic for stale rows.
+struct RowFormats {
+    live: IDWriteTextFormat,
+    stale: IDWriteTextFormat,
+}
+
+impl RowFormats {
+    /// Create both formats at `font_px` physical pixels.
+    fn new(renderer: &D2dRenderer, font_px: f32) -> Result<Self, WinError> {
+        let format = |style: DWRITE_FONT_STYLE| {
+            renderer.text_format(
+                "Segoe UI",
+                font_px,
+                DWRITE_FONT_WEIGHT_REGULAR,
+                style,
+                DWRITE_TEXT_ALIGNMENT_LEADING,
+                DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
+            )
+        };
+        Ok(Self {
+            live: format(DWRITE_FONT_STYLE_NORMAL)?,
+            stale: format(DWRITE_FONT_STYLE_ITALIC)?,
+        })
+    }
+
+    /// Return the format for one row.
+    fn for_segment(&self, segment: &LabelSegment) -> &IDWriteTextFormat {
+        if segment.is_stale {
+            &self.stale
+        } else {
+            &self.live
+        }
+    }
+}
+
+/// Physical horizontal sizes that every column shares.
+struct ColumnMetrics {
+    left_inset: u32,
+    icon_size: u32,
+    icon_text_gap: u32,
+    right_padding: u32,
+}
+
+impl ColumnMetrics {
+    /// Scale the base sizes to `dpi`.
+    fn for_dpi(dpi: u32) -> Self {
+        Self {
+            left_inset: scale_for_dpi(BASE_LEFT_INSET, dpi).max(2) as u32,
+            icon_size: scale_for_dpi(BASE_ICON_SIZE, dpi).max(10) as u32,
+            icon_text_gap: scale_for_dpi(BASE_ICON_TEXT_GAP, dpi).max(2) as u32,
+            right_padding: scale_for_dpi(BASE_RIGHT_PADDING, dpi).max(4) as u32,
+        }
+    }
+
+    /// Return the distance from the left edge of a column to its text.
+    fn text_offset(&self) -> u32 {
+        self.left_inset + self.icon_size + self.icon_text_gap
+    }
+}
+
+/// Return the width of one column: its widest text plus the mark and the paddings.
+fn column_width(
+    renderer: &D2dRenderer,
+    column: &[LabelSegment],
+    formats: &RowFormats,
+    metrics: &ColumnMetrics,
+) -> Result<u32, WinError> {
+    let mut widest_text = 0;
+    for segment in column {
+        let format = formats.for_segment(segment);
+        let (text_width, _) = renderer.measure_text(&segment.text, format, 2000.0, 200.0)?;
+        widest_text = widest_text.max(text_width.ceil() as u32);
+    }
+    Ok(metrics.text_offset() + widest_text + metrics.right_padding)
+}
+
 /// Measure the exact physical `(width, height)` required to display `view` at `dpi`.
 ///
 /// `max_height` is the height of the taskbar. The label is never taller than it.
@@ -126,7 +212,7 @@ pub fn measure_taskbar_label(
     dpi: u32,
     max_height: Option<i32>,
 ) -> Result<(u32, u32), WinError> {
-    let rows = view.segments.len();
+    let rows = row_count(view.segments.len());
     if rows == 0 {
         return Ok((0, 0));
     }
@@ -134,43 +220,13 @@ pub fn measure_taskbar_label(
     let natural = natural_height(rows, dpi);
     let total_height = max_height.map_or(natural, |limit| natural.min(limit.max(1)));
     let (_, font_px) = fit_rows(rows, total_height, dpi);
-    let regular_fmt = renderer.text_format(
-        "Segoe UI",
-        font_px,
-        DWRITE_FONT_WEIGHT_REGULAR,
-        DWRITE_FONT_STYLE_NORMAL,
-        DWRITE_TEXT_ALIGNMENT_LEADING,
-        DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
-    )?;
-    let italic_fmt = renderer.text_format(
-        "Segoe UI",
-        font_px,
-        DWRITE_FONT_WEIGHT_REGULAR,
-        DWRITE_FONT_STYLE_ITALIC,
-        DWRITE_TEXT_ALIGNMENT_LEADING,
-        DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
-    )?;
+    let formats = RowFormats::new(renderer, font_px)?;
+    let metrics = ColumnMetrics::for_dpi(dpi);
 
-    let left_inset = scale_for_dpi(BASE_LEFT_INSET, dpi).max(2) as f32;
-    let icon_size = scale_for_dpi(BASE_ICON_SIZE, dpi).max(10) as f32;
-    let gap = scale_for_dpi(BASE_ICON_TEXT_GAP, dpi).max(2) as f32;
-    let right_pad = scale_for_dpi(BASE_RIGHT_PADDING, dpi).max(4) as f32;
-
-    let mut max_row_width: f32 = 0.0;
-    for seg in &view.segments {
-        let fmt = if seg.is_stale {
-            &italic_fmt
-        } else {
-            &regular_fmt
-        };
-        let (text_w, _) = renderer.measure_text(&seg.text, fmt, 2000.0, 200.0)?;
-        let row_w = left_inset + icon_size + gap + text_w.ceil();
-        if row_w > max_row_width {
-            max_row_width = row_w;
-        }
+    let mut total_width = 0;
+    for column in view.segments.chunks(MAX_ROWS_PER_COLUMN) {
+        total_width += column_width(renderer, column, &formats, &metrics)?;
     }
-
-    let total_width = (max_row_width + right_pad).ceil().max(1.0) as u32;
     Ok((total_width, total_height as u32))
 }
 
@@ -189,68 +245,55 @@ pub fn render_taskbar_label(
         ));
     }
 
-    let rows = view.segments.len();
+    let rows = row_count(view.segments.len());
     let (vpad, font_px) = fit_rows(rows, height as i32, dpi);
-    let regular_fmt = renderer.text_format(
-        "Segoe UI",
-        font_px,
-        DWRITE_FONT_WEIGHT_REGULAR,
-        DWRITE_FONT_STYLE_NORMAL,
-        DWRITE_TEXT_ALIGNMENT_LEADING,
-        DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
-    )?;
-    let italic_fmt = renderer.text_format(
-        "Segoe UI",
-        font_px,
-        DWRITE_FONT_WEIGHT_REGULAR,
-        DWRITE_FONT_STYLE_ITALIC,
-        DWRITE_TEXT_ALIGNMENT_LEADING,
-        DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
-    )?;
-
-    let left_inset = scale_for_dpi(BASE_LEFT_INSET, dpi).max(2) as u32;
-    let nominal_icon = scale_for_dpi(BASE_ICON_SIZE, dpi).max(10) as u32;
-    let gap = scale_for_dpi(BASE_ICON_TEXT_GAP, dpi).max(2) as u32;
+    let formats = RowFormats::new(renderer, font_px)?;
+    let metrics = ColumnMetrics::for_dpi(dpi);
     let glyph_pad = scale_for_dpi(BASE_GLYPH_BAND_PADDING, dpi).max(0) as u32;
     let bands = stacked_bands(height, rows, vpad);
 
     renderer.render_bgra(width, height, |rt, d2d| {
-        for (segment, (top, bottom)) in view.segments.iter().zip(bands.iter().copied()) {
-            let band_h = bottom.saturating_sub(top);
-            let glyph_sz = glyph_extent(band_h, nominal_icon, glyph_pad);
-            let glyph_alpha = if segment.is_stale { 0.65 } else { 1.0 };
+        let mut column_left = 0;
+        for column in view.segments.chunks(MAX_ROWS_PER_COLUMN) {
+            let column_right = column_left + column_width(d2d, column, &formats, &metrics)?;
+            for (segment, (top, bottom)) in column.iter().zip(bands.iter().copied()) {
+                let band_h = bottom.saturating_sub(top);
+                let glyph_sz = glyph_extent(band_h, metrics.icon_size, glyph_pad);
+                let glyph_alpha = if segment.is_stale { 0.65 } else { 1.0 };
 
-            if glyph_sz > 0 {
-                let glyph_x =
-                    left_inset as f32 + ((nominal_icon.saturating_sub(glyph_sz)) as f32 * 0.5);
-                let glyph_y = top as f32 + ((band_h.saturating_sub(glyph_sz)) as f32 * 0.5);
-                let glyph_rgb = provider_glyph_rgb(segment.provider, theme);
-                d2d.draw_provider_glyph(
+                if glyph_sz > 0 {
+                    let glyph_x = (column_left + metrics.left_inset) as f32
+                        + (metrics.icon_size.saturating_sub(glyph_sz) as f32 * 0.5);
+                    let glyph_y = top as f32 + (band_h.saturating_sub(glyph_sz) as f32 * 0.5);
+                    let glyph_rgb = provider_glyph_rgb(segment.provider, theme);
+                    d2d.draw_provider_glyph(
+                        rt,
+                        segment.provider,
+                        glyph_x,
+                        glyph_y,
+                        glyph_sz,
+                        glyph_rgb,
+                        glyph_alpha,
+                    )?;
+                }
+
+                let (text_rgb, text_alpha) = row_text_style(theme, segment.is_stale);
+                let brush = d2d.solid_brush(rt, text_rgb, text_alpha)?;
+                let text_rect = D2D_RECT_F {
+                    left: (column_left + metrics.text_offset()) as f32,
+                    top: top as f32,
+                    right: column_right as f32,
+                    bottom: bottom as f32,
+                };
+                d2d.draw_text(
                     rt,
-                    segment.provider,
-                    glyph_x,
-                    glyph_y,
-                    glyph_sz,
-                    glyph_rgb,
-                    glyph_alpha,
-                )?;
+                    &segment.text,
+                    formats.for_segment(segment),
+                    text_rect,
+                    &brush,
+                );
             }
-
-            let (text_rgb, text_alpha) = row_text_style(theme, segment.is_stale);
-            let brush = d2d.solid_brush(rt, text_rgb, text_alpha)?;
-            let fmt = if segment.is_stale {
-                &italic_fmt
-            } else {
-                &regular_fmt
-            };
-            let text_left = (left_inset + nominal_icon + gap) as f32;
-            let text_rect = D2D_RECT_F {
-                left: text_left,
-                top: top as f32,
-                right: width as f32,
-                bottom: bottom as f32,
-            };
-            d2d.draw_text(rt, &segment.text, fmt, text_rect, &brush);
+            column_left = column_right;
         }
         Ok(())
     })
@@ -265,6 +308,36 @@ mod tests {
         assert_eq!(natural_height(2, 96), 44);
         assert_eq!(fit_rows(2, 44, 96), (4, 11.0));
         assert_eq!(fit_rows(1, 32, 96), (4, 12.0));
+    }
+
+    #[test]
+    fn a_column_never_has_more_than_two_rows() {
+        assert_eq!([0, 1, 2, 3, 4].map(row_count), [0, 1, 2, 2, 2]);
+    }
+
+    #[test]
+    fn the_text_starts_after_the_mark_at_every_scale() {
+        assert_eq!(ColumnMetrics::for_dpi(96).text_offset(), 26);
+        assert_eq!(ColumnMetrics::for_dpi(192).text_offset(), 52);
+    }
+
+    #[test]
+    fn a_column_is_as_wide_as_its_widest_text() {
+        let renderer = D2dRenderer::new().expect("init D2D");
+        let formats = RowFormats::new(&renderer, 11.0).expect("formats");
+        let metrics = ColumnMetrics::for_dpi(96);
+        let segment = |text: &str| LabelSegment {
+            provider: ProviderId::Claude,
+            text: text.to_string(),
+            is_stale: false,
+            color: claudemonitor_core::models::IconColor::Green,
+        };
+        let width = |column: &[LabelSegment]| {
+            column_width(&renderer, column, &formats, &metrics).expect("measure")
+        };
+        let (short, long) = (segment("8%"), segment("94% (4h 31m)"));
+        assert!(width(std::slice::from_ref(&short)) < width(std::slice::from_ref(&long)));
+        assert_eq!(width(&[short, long.clone()]), width(&[long]));
     }
 
     #[test]

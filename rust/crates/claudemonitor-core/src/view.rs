@@ -48,6 +48,16 @@ pub fn clean_reading(reading: &Reading) -> Reading {
     cleaned
 }
 
+/// Return the window that speaks for a reading: the five-hour one, or the weekly one when
+/// the account has no five-hour limit.
+pub fn headline_window(reading: &Reading) -> Option<(AllowanceKind, &UsageWindow)> {
+    let five_hour = reading.five_hour.as_ref();
+    let seven_day = reading.seven_day.as_ref();
+    five_hour
+        .map(|window| (AllowanceKind::FiveHour, window))
+        .or_else(|| seven_day.map(|window| (AllowanceKind::SevenDay, window)))
+}
+
 fn clean_window(window: &UsageWindow) -> Option<UsageWindow> {
     if window.utilization_pct.is_nan() {
         return None;
@@ -90,16 +100,13 @@ pub fn icon_color_for_utilization(
     }
 }
 
-/// Return the more severe color of the two windows, because either one can stop the user.
-fn worst_window_color(
-    five_hour: &UsageWindow,
-    seven_day: Option<&UsageWindow>,
-    thresholds: &ThresholdsConfig,
-) -> IconColor {
-    let five_color = icon_color_for_utilization(five_hour.utilization_pct, thresholds);
-    seven_day.map_or(five_color, |week| {
-        five_color.worst(icon_color_for_utilization(week.utilization_pct, thresholds))
-    })
+/// Return the more severe color of the windows, because either one can stop the user.
+fn worst_window_color(reading: &Reading, thresholds: &ThresholdsConfig) -> IconColor {
+    [&reading.five_hour, &reading.seven_day]
+        .into_iter()
+        .flatten()
+        .map(|window| icon_color_for_utilization(window.utilization_pct, thresholds))
+        .fold(IconColor::Green, IconColor::worst)
 }
 
 /// Compute the burn-rate [`Forecast`] for one allowance window from the time it was read.
@@ -207,13 +214,15 @@ pub fn build_provider_view(raw_reading: &Reading, ctx: ProviderViewContext<'_>) 
         && let Some(last_good_raw) = ctx.last_good
     {
         let last_good = clean_reading(last_good_raw);
-        if last_good.five_hour.is_some() {
-            return build_usable_view(&last_good, ctx, true);
+        if let Some(headline) = headline_window(&last_good) {
+            return build_usable_view(&last_good, headline, ctx, true);
         }
     }
 
-    if reading.error.is_none() && reading.five_hour.is_some() {
-        return build_usable_view(&reading, ctx, false);
+    if reading.error.is_none()
+        && let Some(headline) = headline_window(&reading)
+    {
+        return build_usable_view(&reading, headline, ctx, false);
     }
 
     build_error_view(&reading, ctx)
@@ -336,60 +345,55 @@ pub fn build_usage_card_view(views: Vec<ProviderView>, now: DateTime<Utc>) -> Us
     }
 }
 
+/// Build the view of a reading with limits. `headline` is its [`headline_window`].
 fn build_usable_view(
     reading: &Reading,
+    headline: (AllowanceKind, &UsageWindow),
     ctx: ProviderViewContext<'_>,
     rate_limited: bool,
 ) -> ProviderView {
-    let five_window = reading
-        .five_hour
-        .as_ref()
-        .expect("build_usable_view requires five_hour");
     let age_seconds = (ctx.now - reading.observed_at.0).num_seconds().max(0);
     let stale_limit = stale_threshold_seconds(ctx.config.polling.interval_seconds);
     let is_stale = (age_seconds as u64) > stale_limit;
     let elapsed_str = format_elapsed(age_seconds);
 
-    let (five_tte, five_forecast) = current_forecast_and_tte(
-        five_window,
-        AllowanceKind::FiveHour,
-        reading.observed_at,
-        ctx,
-    );
-    let seven_pair = reading
-        .seven_day
-        .as_ref()
-        .map(|w| current_forecast_and_tte(w, AllowanceKind::SevenDay, reading.observed_at, ctx));
+    let forecast_of = |window: Option<&UsageWindow>, kind| {
+        window.map_or((None, Forecast::Unavailable), |window| {
+            current_forecast_and_tte(window, kind, reading.observed_at, ctx)
+        })
+    };
+    let (five_tte, five_forecast) =
+        forecast_of(reading.five_hour.as_ref(), AllowanceKind::FiveHour);
+    let (seven_tte, seven_forecast) =
+        forecast_of(reading.seven_day.as_ref(), AllowanceKind::SevenDay);
 
-    let mut five_view = build_window_view(AllowanceKind::FiveHour, Some(five_window), ctx.now);
+    let mut five_view =
+        build_window_view(AllowanceKind::FiveHour, reading.five_hour.as_ref(), ctx.now);
     let mut seven_view =
         build_window_view(AllowanceKind::SevenDay, reading.seven_day.as_ref(), ctx.now);
 
-    let limiting_kind = choose_limiting_window(
-        &five_view,
-        five_tte,
-        &seven_view,
-        seven_pair.as_ref().and_then(|(tte, _)| *tte),
-        ctx.now,
-    );
+    let limiting_kind =
+        choose_limiting_window(&five_view, five_tte, &seven_view, seven_tte, ctx.now);
 
     let (limiting_remaining_pct, forecast) = match limiting_kind {
-        Some(AllowanceKind::SevenDay) => {
+        AllowanceKind::SevenDay => {
             seven_view.is_limiting = true;
-            let fc = seven_pair.map(|(_, f)| f).unwrap_or(Forecast::Unavailable);
-            (seven_view.remaining_pct, fc)
+            (seven_view.remaining_pct, seven_forecast)
         }
-        Some(AllowanceKind::FiveHour) | None => {
+        AllowanceKind::FiveHour => {
             five_view.is_limiting = true;
             (five_view.remaining_pct, five_forecast)
         }
     };
 
-    let (pct_str, compact_reset) = usage_text_parts(five_window, ctx.now);
+    let (pct_str, compact_reset) = usage_text_parts(headline.1, ctx.now);
     let stale_marker = if is_stale { " *" } else { "" };
     let taskbar_text = format!("{pct_str}{stale_marker} ({compact_reset})");
     let base_tray = format!("{pct_str} ({compact_reset})");
-    let tray_line = tray_line_with_week(&base_tray, reading.seven_day.as_ref());
+    let tray_line = match headline.0 {
+        AllowanceKind::FiveHour => tray_line_with_week(&base_tray, reading.seven_day.as_ref()),
+        AllowanceKind::SevenDay => format!("week {base_tray}"),
+    };
 
     let mut lines = usage_tooltip_lines(reading, ctx.now);
     let (menu_status_line, error_summary, last_updated_label) = if rate_limited {
@@ -411,15 +415,11 @@ fn build_usable_view(
 
     ProviderView {
         provider: reading.provider,
-        icon_color: worst_window_color(
-            five_window,
-            reading.seven_day.as_ref(),
-            &ctx.config.thresholds,
-        ),
+        icon_color: worst_window_color(reading, &ctx.config.thresholds),
         five_hour: five_view,
         seven_day: seven_view,
         is_stale,
-        limiting_window: limiting_kind,
+        limiting_window: Some(limiting_kind),
         limiting_remaining_pct,
         forecast,
         taskbar_text,
@@ -540,33 +540,36 @@ fn build_window_view(
     }
 }
 
+/// Return the window that stops the user first. At least one window must exist.
 fn choose_limiting_window(
     five: &WindowView,
     five_tte: Option<f64>,
     seven: &WindowView,
     seven_tte: Option<f64>,
     now: DateTime<Utc>,
-) -> Option<AllowanceKind> {
-    let five_rem = five.remaining_pct?;
+) -> AllowanceKind {
+    let Some(five_rem) = five.remaining_pct else {
+        return AllowanceKind::SevenDay;
+    };
     let Some(seven_rem) = seven.remaining_pct else {
-        return Some(AllowanceKind::FiveHour);
+        return AllowanceKind::FiveHour;
     };
 
     match (five_tte, seven_tte) {
         (Some(a), Some(b)) => {
             if b < a {
-                Some(AllowanceKind::SevenDay)
+                AllowanceKind::SevenDay
             } else {
-                Some(AllowanceKind::FiveHour)
+                AllowanceKind::FiveHour
             }
         }
-        (Some(_), None) => Some(AllowanceKind::FiveHour),
-        (None, Some(_)) => Some(AllowanceKind::SevenDay),
+        (Some(_), None) => AllowanceKind::FiveHour,
+        (None, Some(_)) => AllowanceKind::SevenDay,
         (None, None) => {
             if seven_rem < five_rem {
-                Some(AllowanceKind::SevenDay)
+                AllowanceKind::SevenDay
             } else if five_rem < seven_rem {
-                Some(AllowanceKind::FiveHour)
+                AllowanceKind::FiveHour
             } else {
                 let five_left = five
                     .resets_at
@@ -577,9 +580,9 @@ fn choose_limiting_window(
                     .map(|r| (r.0 - now).num_seconds())
                     .unwrap_or(i64::MAX);
                 if seven_left < five_left {
-                    Some(AllowanceKind::SevenDay)
+                    AllowanceKind::SevenDay
                 } else {
-                    Some(AllowanceKind::FiveHour)
+                    AllowanceKind::FiveHour
                 }
             }
         }
@@ -619,19 +622,16 @@ fn usage_tooltip_lines(reading: &Reading, now: DateTime<Utc>) -> Vec<String> {
         ];
     }
 
-    let five = reading
-        .five_hour
-        .as_ref()
-        .expect("usage_tooltip_lines requires five_hour");
-    let five_line = if window_not_started(five) {
-        "5h: send a message to start the session".to_string()
-    } else {
-        let five_rem = remaining_pct_floor(five.utilization_pct);
-        let five_reset = format_countdown_long(five.resets_at, now);
-        format!("5h:   {five_rem}% left · resets in {five_reset}")
-    };
-
-    let mut lines = vec![heading, five_line];
+    let mut lines = vec![heading];
+    if let Some(five) = &reading.five_hour {
+        lines.push(if window_not_started(five) {
+            "5h: send a message to start the session".to_string()
+        } else {
+            let five_rem = remaining_pct_floor(five.utilization_pct);
+            let five_reset = format_countdown_long(five.resets_at, now);
+            format!("5h:   {five_rem}% left · resets in {five_reset}")
+        });
+    }
     if let Some(seven) = &reading.seven_day {
         let week_rem = remaining_pct_floor(seven.utilization_pct);
         let week_reset = format_countdown_long(seven.resets_at, now);

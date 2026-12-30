@@ -18,6 +18,7 @@ use crate::time::RunEndedAt;
 use crate::view::{
     ProviderViewContext, build_loading_provider_view, build_provider_view,
     build_taskbar_label_view, build_tray_view, build_usage_card_view, clean_reading,
+    headline_window,
 };
 use crate::wording::NO_PROVIDER_TOOLTIP;
 pub use crate::wording::{ManualRunPhase, ManualRunState, format_manual_run_text};
@@ -268,7 +269,7 @@ pub fn reduce(
             let provider = cleaned.provider;
 
             state.latest_readings.insert(provider, cleaned.clone());
-            if cleaned.error.is_none() && cleaned.five_hour.is_some() {
+            if cleaned.error.is_none() && headline_window(&cleaned).is_some() {
                 state.last_good_readings.insert(provider, cleaned.clone());
             }
 

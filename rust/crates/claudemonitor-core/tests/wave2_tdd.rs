@@ -371,7 +371,7 @@ fn local_usage_report_aggregates_providers_and_sorts_projects_by_cost_and_tokens
         },
     ];
     let report = build_local_usage_report(&records, &[], t);
-    assert_eq!(report.provider_summaries.len(), 2);
+    assert_eq!(report.provider_summaries.len(), ProviderId::ALL.len());
     let claude_sum = &report.provider_summaries[0];
     assert_eq!(claude_sum.sessions, 2);
     assert_eq!(claude_sum.total_tokens, 1_210_000);

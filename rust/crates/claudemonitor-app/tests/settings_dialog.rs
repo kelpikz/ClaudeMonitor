@@ -183,6 +183,37 @@ fn choosing_a_provider_shows_its_last_run_and_busy_state() {
 }
 
 #[test]
+fn gemini_is_the_third_choice_and_starts_switched_off() {
+    let h = Harness::open_default();
+    let window = h.dialog.window();
+    assert_eq!(window.get_provider_default_effort_text(), "Default (low)");
+    window.invoke_provider_selected(2);
+    update_timers_and_animations();
+    assert_eq!(window.get_selected_provider_index(), 2);
+    assert_eq!(
+        window.get_provider_default_effort_text(),
+        "Default (model's own)"
+    );
+    assert!(!window.get_provider_enabled());
+    assert!(!window.get_provider_wake_session());
+    assert_eq!(window.get_provider_effort_index(), 0);
+
+    h.sent();
+    window.set_provider_enabled(true);
+    window.invoke_form_edited();
+    window.invoke_run_now();
+    let sent = h.sent();
+    assert!(
+        matches!(
+            sent.as_slice(),
+            [Msg::ManualRunRequested { provider: ProviderId::Gemini, mcp_servers, .. }]
+                if mcp_servers.is_empty()
+        ),
+        "{sent:?}"
+    );
+}
+
+#[test]
 fn copy_and_run_send_the_mcp_servers_of_codex_only() {
     let dir = tempfile::tempdir().unwrap();
     let config = dir.path().join("config.toml");

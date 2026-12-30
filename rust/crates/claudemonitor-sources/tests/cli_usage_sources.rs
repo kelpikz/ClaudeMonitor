@@ -992,13 +992,10 @@ fn codex_cli_source_serializes_with_shared_cli_runner_lock() {
 }
 
 #[test]
-fn provider_registry_with_cli_runner_registers_both_cli_sources() {
+fn provider_registry_with_cli_runner_registers_every_cli_source() {
     let runner = Arc::new(CliRunner::new());
     let registry = ProviderRegistry::with_cli_runner(runner);
-    assert_eq!(
-        registry.providers(),
-        vec![ProviderId::Claude, ProviderId::Codex]
-    );
+    assert_eq!(registry.providers(), ProviderId::ALL);
     // Sanity check default_model on Codex still reads config.toml.
     let tmp = tempdir().unwrap();
     fs::write(tmp.path().join("config.toml"), "model = \"gpt-5.4\"\n").unwrap();

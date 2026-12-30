@@ -18,7 +18,8 @@ use claudemonitor_app::logging::{
 use claudemonitor_app::poll_cmd::{attach_parent_console, run_poll_with_registry};
 use claudemonitor_app::settings_bridge::{
     PendingSettings, ProjectFilter, SettingsError, chart_canvas_size, dpi_from_scale_factor,
-    format_low_thresholds, parse_low_thresholds, project_rows,
+    format_low_thresholds, parse_low_thresholds, project_rows, provider_from_index,
+    provider_to_index,
 };
 use claudemonitor_app::surfaces::{CardRender, CardToggle, SurfaceHealth};
 use claudemonitor_app::workers::{
@@ -174,6 +175,49 @@ fn format_reading_log_matches_info_and_error_conventions() {
 }
 
 #[test]
+fn gemini_settings_are_validated_and_saved_like_the_others() {
+    let cfg = Config::default();
+    let mut pending = PendingSettings::from_config(&cfg, false);
+    pending.edit(|f| f.provider_mut(ProviderId::Gemini).cooldown_seconds = 5);
+    let errors = pending.commit(&cfg).unwrap_err();
+    assert_eq!(
+        errors,
+        [SettingsError::ProviderCooldown(ProviderId::Gemini)]
+    );
+    assert_eq!(
+        errors[0].message(),
+        "Gemini cooldown must be between 60 and 86400 seconds."
+    );
+
+    pending.discard();
+    pending.edit(|f| {
+        f.gemini.enabled = true;
+        f.gemini.model = " gemini-4-hydrogen ".to_string();
+    });
+    let commit = pending.commit(&cfg).expect("valid settings");
+    assert!(commit.config.gemini.enabled);
+    assert_eq!(commit.config.gemini.model, "gemini-4-hydrogen");
+    assert_eq!(commit.config.codex, cfg.codex);
+}
+
+#[test]
+fn provider_and_filter_choices_follow_the_order_on_screen() {
+    for (index, provider) in ProviderId::ALL.into_iter().enumerate() {
+        let index = index as i32;
+        assert_eq!(provider_from_index(index), provider);
+        assert_eq!(provider_to_index(provider), index);
+        assert_eq!(
+            ProjectFilter::from_index(index + 1),
+            ProjectFilter::Only(provider)
+        );
+    }
+    for unknown in [-1, 0, 99] {
+        assert_eq!(ProjectFilter::from_index(unknown), ProjectFilter::All);
+    }
+    assert_eq!(provider_from_index(99), ProviderId::Claude);
+}
+
+#[test]
 fn poll_cmd_serializes_pretty_json_for_both_providers() {
     let mut registry = ProviderRegistry::new();
     registry.register(Arc::new(StubSource {
@@ -247,13 +291,13 @@ fn project_rows_filters_by_provider_and_formats_cost_and_tokens() {
     };
 
     assert_eq!(project_rows(&report, ProjectFilter::All).len(), 2);
-    let claude = project_rows(&report, ProjectFilter::Claude);
+    let claude = project_rows(&report, ProjectFilter::Only(ProviderId::Claude));
     assert_eq!(claude.len(), 1);
     assert_eq!(claude[0].project, "alpha");
     assert_eq!(claude[0].tokens, "12,500");
     assert_eq!(claude[0].cost, "$1.25");
 
-    let codex = project_rows(&report, ProjectFilter::Codex);
+    let codex = project_rows(&report, ProjectFilter::Only(ProviderId::Codex));
     assert_eq!(codex.len(), 1);
     assert_eq!(codex[0].project, "beta");
     assert_eq!(codex[0].cost, "Unpriced");
@@ -496,6 +540,7 @@ fn a_claude_response_copied_into_two_logs_counts_once() {
     let roots = LogRoots {
         claude: vec![root],
         codex: Vec::new(),
+        gemini: Vec::new(),
     };
     let Msg::LocalUsageLoaded(report) = workers::scan_local_usage(&store, &roots, sample_time())
     else {

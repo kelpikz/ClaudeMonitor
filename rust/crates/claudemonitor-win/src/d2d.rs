@@ -18,7 +18,7 @@ use windows::Win32::Graphics::Direct2D::Common::{
 use windows::Win32::Graphics::Direct2D::{
     D2D1_ANTIALIAS_MODE_PER_PRIMITIVE, D2D1_BITMAP_INTERPOLATION_MODE_NEAREST_NEIGHBOR,
     D2D1_BITMAP_PROPERTIES, D2D1_ELLIPSE, D2D1_FACTORY_TYPE_SINGLE_THREADED,
-    D2D1_RENDER_TARGET_PROPERTIES, D2D1_RENDER_TARGET_TYPE_DEFAULT,
+    D2D1_QUADRATIC_BEZIER_SEGMENT, D2D1_RENDER_TARGET_PROPERTIES, D2D1_RENDER_TARGET_TYPE_DEFAULT,
     D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE, D2D1CreateFactory, ID2D1Bitmap, ID2D1Factory,
     ID2D1RenderTarget, ID2D1SolidColorBrush,
 };
@@ -57,6 +57,13 @@ pub const CLAUDE_GLYPH_RGB: (u8, u8, u8) = (217, 119, 87);
 pub const CODEX_DARK_THEME_RGB: (u8, u8, u8) = (245, 245, 245);
 /// High-contrast near-black RGB color for Codex's mark on light surfaces.
 pub const CODEX_LIGHT_THEME_RGB: (u8, u8, u8) = (26, 26, 26);
+
+/// Google blue RGB color for Gemini's spark mark.
+pub const GEMINI_GLYPH_RGB: (u8, u8, u8) = (66, 133, 244);
+
+/// Gemini spark proportions: distance of the four points, and how far the sides curve inward.
+const GEMINI_POINT_RADIUS: f32 = 0.48;
+const GEMINI_CURVE_RADIUS: f32 = 0.10;
 
 /// Claude starburst geometry proportions (11 tapered rays around center).
 const CLAUDE_RAY_COUNT: usize = 11;
@@ -644,6 +651,48 @@ impl D2dRenderer {
         Ok(())
     }
 
+    /// Draw Gemini's four-point spark inside the square `(x, y, size, size)`.
+    pub fn draw_gemini_spark(
+        &self,
+        rt: &ID2D1RenderTarget,
+        x: f32,
+        y: f32,
+        size: f32,
+        rgb: (u8, u8, u8),
+        alpha: f32,
+    ) -> Result<(), WinError> {
+        if size <= 0.0 {
+            return Ok(());
+        }
+        let geometry = unsafe { self.d2d_factory.CreatePathGeometry() }
+            .map_err(|err| WinError::api("CreatePathGeometry(GeminiSpark)", err))?;
+        let sink = unsafe { geometry.Open() }
+            .map_err(|err| WinError::api("ID2D1PathGeometry::Open", err))?;
+
+        let at =
+            |right: f32, down: f32| d2d_point!(x + size * (0.5 + right), y + size * (0.5 + down));
+        // Clockwise from the top point. Each side curves toward the center.
+        let (tip, curve) = (GEMINI_POINT_RADIUS, GEMINI_CURVE_RADIUS);
+        let sides = [
+            (at(curve, -curve), at(tip, 0.0)),
+            (at(curve, curve), at(0.0, tip)),
+            (at(-curve, curve), at(-tip, 0.0)),
+            (at(-curve, -curve), at(0.0, -tip)),
+        ];
+        unsafe {
+            sink.BeginFigure(at(0.0, -tip), D2D1_FIGURE_BEGIN_FILLED);
+            for (point1, point2) in sides {
+                sink.AddQuadraticBezier(&D2D1_QUADRATIC_BEZIER_SEGMENT { point1, point2 });
+            }
+            sink.EndFigure(D2D1_FIGURE_END_CLOSED);
+            sink.Close()
+        }
+        .map_err(|err| WinError::api("ID2D1GeometrySink::Close", err))?;
+        let brush = self.solid_brush(rt, rgb, alpha)?;
+        unsafe { rt.FillGeometry(&geometry, &brush, None) };
+        Ok(())
+    }
+
     /// Draw Codex's blossom mark from the embedded PNG mask resampled in coverage space and tinted to `rgb`.
     pub fn draw_codex_glyph(
         &self,
@@ -716,6 +765,7 @@ impl D2dRenderer {
         match provider {
             ProviderId::Claude => self.draw_claude_starburst(rt, x, y, size as f32, rgb, alpha),
             ProviderId::Codex => self.draw_codex_glyph(rt, x, y, size, rgb, alpha),
+            ProviderId::Gemini => self.draw_gemini_spark(rt, x, y, size as f32, rgb, alpha),
         }
     }
 
