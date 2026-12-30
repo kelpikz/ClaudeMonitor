@@ -1,4 +1,4 @@
-"""Extract the OpenAI blossom into ``claudemonitor/assets/codex_glyph.png``.
+"""Extract the OpenAI blossom into ``rust/assets/codex_glyph.png``.
 
 Run once, on a machine that has the official ChatGPT VS Code extension
 installed, and commit the result. The rest of the app reads only the committed
@@ -8,7 +8,7 @@ The mask is greyscale: white where the mark is, black where it is not. Colour
 is applied later, because the taskbar label paints the glyph in the same tone
 as the text beside it and that tone follows the Windows theme.
 
-    uv run python tools/extract_codex_glyph.py
+    python tools/extract_codex_glyph.py
 
 The source asset is the extension's own ``blossom.dark.png`` — a black tile
 carrying the mark in white ink, so the mark is simply the tile's luminance.
@@ -21,7 +21,9 @@ from pathlib import Path
 
 from PIL import Image
 
-from claudemonitor.icon_art import CODEX_GLYPH_MASK_PATH
+CODEX_GLYPH_MASK_PATH = (
+    Path(__file__).resolve().parent.parent / "rust" / "assets" / "codex_glyph.png"
+)
 
 # Stored well above the 16px the taskbar needs, so the tray tile can supersample
 # from it without the knot's thin strokes breaking up.

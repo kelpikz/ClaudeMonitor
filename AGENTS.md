@@ -69,23 +69,19 @@ rust/
       inbox.rs / timer.rs / workers.rs / writer.rs / surfaces.rs / logging.rs / poll_cmd.rs
 ```
 
-### Tools, Docs & Legacy Python Tree
+### Tools & Docs
 
 ```
 tools/
   generate_app_icon.py    — regenerates rust/assets/ClaudeMonitor.ico and rust/assets/app_icon.png
-  extract_codex_glyph.py  — extracts OpenAI mark into codex_glyph.png
+  extract_codex_glyph.py  — extracts OpenAI mark into rust/assets/codex_glyph.png
 docs/                     — local-only (gitignored in .gitignore):
   rewrite/plan.md         — Rust rewrite architecture and product decisions
   design-v1.md            — original v1 product spec
   agentNotes/             — session notes written after each task (see Bookkeeping below)
-claudemonitor/, tests/, pyproject.toml, _scripts.py, run.py
-                          — legacy Python v0.1 implementation (retained temporarily until retired)
 ```
 
 ## Commands
-
-### Rust (Primary)
 
 Use `rust\cargo-msvc.cmd` in shells that do not have VS Build Tools on `PATH`.
 
@@ -97,18 +93,10 @@ Use `rust\cargo-msvc.cmd` in shells that do not have VS Build Tools on `PATH`.
 | `rust\cargo-msvc.cmd build --release --manifest-path rust/Cargo.toml -p claudemonitor-app` | Build `rust/target/release/ClaudeMonitor.exe` |
 | `rust\target\release\ClaudeMonitor.exe poll` | Fetch both providers once via CLI protocols, print JSON, exit |
 
-### Legacy Python
-
-| Command | What it does |
-| --- | --- |
-| `uv run pytest` | Run the legacy Python test suite in `tests/` |
-| `uv run poll` | Legacy Python one-shot poll |
-| `uv run build` | Build legacy PyInstaller executable |
-
 ## Development process
 
 ### Running the app
-- Do not start `uv run dev`, the built executable, or any long-running Claude Monitor process unless the user explicitly asks. The user will normally launch the app themselves to inspect it.
+- Do not start the built executable or any long-running Claude Monitor process unless the user explicitly asks. The user will normally launch the app themselves to inspect it.
 
 ### Development method
 - Follow a red green TDD (Test Driven Development) mode of architecture. 
