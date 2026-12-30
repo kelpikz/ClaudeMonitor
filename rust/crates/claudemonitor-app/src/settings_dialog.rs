@@ -132,6 +132,15 @@ impl SettingsDialog {
             .then(|| dpi_from_scale_factor(self.window.window().scale_factor()))
     }
 
+    /// Return the physical pixels the Usage chart has, once the window has a layout.
+    pub fn chart_pixel_size(&self) -> Option<(u32, u32)> {
+        let size = |pixels: i32| u32::try_from(pixels).ok().filter(|&size| size > 0);
+        Some((
+            size(self.window.get_usage_chart_pixel_width())?,
+            size(self.window.get_usage_chart_pixel_height())?,
+        ))
+    }
+
     /// Show the window, at `initial_tab` if one is given, and restore it when minimized.
     ///
     /// A window that is already open keeps its pending edits.
@@ -355,6 +364,10 @@ impl SettingsDialog {
             );
             dialog.deps.inbox.send(Msg::AllowanceFilterChanged(filter));
         });
+
+        let inbox = self.deps.inbox.clone();
+        self.window
+            .on_usage_chart_resized(move || inbox.send(Msg::StaleCheck));
 
         let dialog = self.clone();
         self.window.on_project_filter_changed(move |index| {

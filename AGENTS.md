@@ -25,7 +25,7 @@ rust/
       nudge.rs            — unified NudgeStateMachine (renew_token + wake_session + 3-failure breaker + proof)
       notifications.rs    — downward threshold crossings, window reset alerts, daytime/overnight quiet hours
       placement.rs        — pure taskbar sibling-avoidance slot placement (proptest-verified zero overlap)
-      allowance.rs        — allowance history projection (reset jitter, overdue gaps, extrema thinning)
+      allowance.rs        — allowance history projection (reset jitter, idle limits, stray 0% readings, overdue gaps)
       session_logs.rs     — Claude & Codex local JSONL log parsers + deduplication/reconciliation
       protobuf.rs         — small read-only protobuf wire-format reader for Antigravity blobs
       gemini_log.rs       — Antigravity conversation rows → session records (tokens, model, project)
@@ -57,7 +57,7 @@ rust/
       taskbar.rs          — Shell_TrayWnd child taskbar label with Explorer-restart recovery & failure isolation
       card_art.rs         — Fluent Direct2D usage card renderer (bars, limiting mark, burn-rate forecast)
       usage_card.rs       — auto-dismissing left-click usage card flyout anchored to the clicked monitor
-      chart_art.rs        — Direct2D allowance history chart rendered to Slint-ready RgbaBitmap
+      chart_art.rs        — Direct2D allowance history chart, one filled line per provider, as a Slint-ready RgbaBitmap
     claudemonitor-app/    — executable (`ClaudeMonitor.exe`), Slint Fluent UI, and runtime wiring:
       main.rs             — entry point (`ClaudeMonitor.exe` GUI or `ClaudeMonitor.exe poll` JSON subcommand)
       runtime.rs          — main-thread AppRuntime owning AppState and dispatching reducer Effects

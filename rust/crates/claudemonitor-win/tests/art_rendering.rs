@@ -118,6 +118,7 @@ fn sample_allowance_report(period: AllowancePeriod) -> AllowanceReport {
         provider: ProviderId::Claude,
         segments: vec![
             AllowanceSegment {
+                continues_window: false,
                 points: vec![
                     AllowancePoint {
                         timestamp: start + Duration::hours(1),
@@ -135,6 +136,7 @@ fn sample_allowance_report(period: AllowancePeriod) -> AllowanceReport {
             },
             // Explicit gap before reset, then fresh ramp
             AllowanceSegment {
+                continues_window: false,
                 points: vec![
                     AllowancePoint {
                         timestamp: start + Duration::hours(12),
@@ -162,6 +164,7 @@ fn sample_allowance_report(period: AllowancePeriod) -> AllowanceReport {
     let codex_chart = ProviderAllowanceChart {
         provider: ProviderId::Codex,
         segments: vec![AllowanceSegment {
+            continues_window: false,
             points: vec![AllowancePoint {
                 timestamp: start + Duration::hours(15),
                 used_pct: 33.0,
@@ -430,18 +433,59 @@ fn text_bands_below_graph(rgba: &RgbaBitmap, left: u32) -> usize {
 }
 
 #[test]
-fn chart_dates_and_footer_stay_apart_at_every_scale() {
+fn the_dates_are_the_only_text_below_the_graphs_at_every_scale() {
     let renderer = D2dRenderer::new().expect("init D2D");
     let report = sample_allowance_report(AllowancePeriod::Hours24);
     for dpi in [96u32, 120, 144, 192, 288] {
         let chart = render_allowance_chart(&renderer, &report, 740, 260, dpi, ThemeMode::Dark)
             .expect("render chart");
         assert_eq!(
-            text_bands_below_graph(&chart, 170),
-            2,
-            "dates and footer must be two separate lines at {dpi} DPI"
+            text_bands_below_graph(&chart, 240),
+            1,
+            "the dates must be one line at {dpi} DPI"
         );
     }
+}
+
+/// Count the pixels in the middle fifth of the canvas that are more orange than a fill.
+fn orange_line_pixels_in_the_middle(rgba: &RgbaBitmap) -> usize {
+    let middle = rgba.width * 2 / 5..rgba.width * 3 / 5;
+    (0..rgba.height)
+        .flat_map(|y| middle.clone().map(move |x| (x, y)))
+        .filter(|&(x, y)| {
+            let i = ((y * rgba.width + x) * 4) as usize;
+            rgba.pixels[i] as i32 - rgba.pixels[i + 2] as i32 > 40
+        })
+        .count()
+}
+
+#[test]
+fn missing_readings_are_bridged_only_inside_one_window() {
+    let renderer = D2dRenderer::new().expect("init D2D");
+    let mut report = sample_allowance_report(AllowancePeriod::Hours24);
+    let (start, end) = (report.range_start, report.range_end);
+    let segment = |from, to, continues_window| AllowanceSegment {
+        continues_window,
+        points: [from, to]
+            .map(|timestamp| AllowancePoint {
+                timestamp,
+                used_pct: 50.0,
+            })
+            .to_vec(),
+    };
+    report.providers.truncate(1);
+    report.providers[0].resets.clear();
+    let mut orange = |continues_window| {
+        report.providers[0].segments = vec![
+            segment(start, start + Duration::hours(3), false),
+            segment(end - Duration::hours(3), end, continues_window),
+        ];
+        let chart = render_allowance_chart(&renderer, &report, 740, 260, 96, ThemeMode::Dark)
+            .expect("render chart");
+        orange_line_pixels_in_the_middle(&chart)
+    };
+    assert_eq!(orange(false), 0, "nothing is known between two windows");
+    assert!(orange(true) > 100, "one window must read as one line");
 }
 
 #[test]

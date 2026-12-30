@@ -343,7 +343,10 @@ impl LiveEffectExecutor {
             return;
         };
         let dpi = dialog.dpi().unwrap_or_else(system_dpi);
-        let chart = self.chart.bitmap(state.allowance_report.as_ref(), dpi);
+        let size = chart_size(dialog, dpi);
+        let chart = self
+            .chart
+            .bitmap(state.allowance_report.as_ref(), size, dpi);
         dialog.open(state, initial_tab, chart);
         inbox.send(Msg::TabOpened);
     }
@@ -508,8 +511,16 @@ fn create_taskbar(
 #[derive(PartialEq)]
 struct ChartKey {
     report: AllowanceReport,
+    size: (u32, u32),
     dpi: u32,
     theme: ThemeMode,
+}
+
+/// Return the physical pixels to draw the Usage chart with.
+fn chart_size(dialog: &SettingsDialog, dpi: u32) -> (u32, u32) {
+    dialog
+        .chart_pixel_size()
+        .unwrap_or_else(|| chart_canvas_size(dpi))
 }
 
 /// The Usage chart, drawn again only when something in it changed.
@@ -527,16 +538,22 @@ impl ChartCache {
         }
     }
 
-    /// Return the chart of `report` at `dpi` in the current theme.
-    fn bitmap(&mut self, report: Option<&AllowanceReport>, dpi: u32) -> Option<&RgbaBitmap> {
+    /// Return the chart of `report` with `size` pixels at `dpi` in the current theme.
+    fn bitmap(
+        &mut self,
+        report: Option<&AllowanceReport>,
+        size: (u32, u32),
+        dpi: u32,
+    ) -> Option<&RgbaBitmap> {
         let renderer = self.renderer.as_ref()?;
         let key = ChartKey {
             report: report?.clone(),
+            size,
             dpi,
             theme: detect_apps_theme(),
         };
         if self.drawn.as_ref().is_none_or(|(drawn, _)| *drawn != key) {
-            let (width, height) = chart_canvas_size(dpi);
+            let (width, height) = size;
             let bitmap =
                 render_allowance_chart(renderer, &key.report, width, height, dpi, key.theme)
                     .inspect_err(
@@ -605,9 +622,11 @@ impl EffectExecutor for LiveEffectExecutor {
 
     fn after_msg(&mut self, state: &AppState, _inbox: &Inbox) {
         if let Some(dialog) = &self.settings_dialog {
-            let chart = dialog
-                .dpi()
-                .and_then(|dpi| self.chart.bitmap(state.allowance_report.as_ref(), dpi));
+            let chart = dialog.dpi().and_then(|dpi| {
+                let size = chart_size(dialog, dpi);
+                self.chart
+                    .bitmap(state.allowance_report.as_ref(), size, dpi)
+            });
             dialog.on_state_changed(state, chart);
         }
         if !state.card_open

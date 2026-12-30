@@ -92,6 +92,9 @@ export component SettingsWindow inherits Window {
     in property <[UsageSummaryItem]> usage-summary-rows: [];
     in property <image> usage-chart-image;
     in property <bool> usage-chart-ready: false;
+    // Physical pixels that the chart has, so that it is drawn 1:1 and stays sharp.
+    in-out property <int> usage-chart-pixel-width: 0;
+    in-out property <int> usage-chart-pixel-height: 0;
     in property <string> usage-weekly-footer: "";
 
     // Tab 5: Projects (live filter, NOT buffered by Apply/Cancel)
@@ -112,6 +115,7 @@ export component SettingsWindow inherits Window {
 
     callback usage-filter-changed(int, int);
     callback refresh-usage-history();
+    callback usage-chart-resized();
 
     callback project-filter-changed(int);
     callback refresh-projects();
@@ -641,6 +645,20 @@ export component SettingsWindow inherits Window {
 
                     // Direct2D chart bitmap
                     Rectangle {
+                        property <int> pixel-width: round(self.width / 1phx);
+                        property <int> pixel-height: round(self.height / 1phx);
+                        function report-size() {
+                            root.usage-chart-pixel-width = self.pixel-width;
+                            root.usage-chart-pixel-height = self.pixel-height;
+                            // Opening the tab draws the chart too, so a hidden chart can wait.
+                            if (root.active-tab == 4) {
+                                root.usage-chart-resized();
+                            }
+                        }
+                        init => { self.report-size(); }
+                        changed pixel-width => { self.report-size(); }
+                        changed pixel-height => { self.report-size(); }
+
                         vertical-stretch: 1;
                         min-height: 220px;
                         border-width: 1px;
@@ -649,10 +667,11 @@ export component SettingsWindow inherits Window {
                         clip: true;
 
                         if root.usage-chart-ready : Image {
-                            width: 100%;
-                            height: 100%;
+                            x: 0px;
+                            y: 0px;
+                            width: self.source.width * 1phx;
+                            height: self.source.height * 1phx;
                             source: root.usage-chart-image;
-                            image-fit: contain;
                         }
 
                         if !root.usage-chart-ready : Text {

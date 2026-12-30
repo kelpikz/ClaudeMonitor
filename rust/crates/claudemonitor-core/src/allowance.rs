@@ -143,75 +143,128 @@ fn select_window(obs: &AllowanceObservation, kind: AllowanceKind) -> Option<&Usa
     }
 }
 
+/// One successful reading of the limit that the chart shows.
+#[derive(Clone, Copy)]
+struct LimitReading {
+    observed_at: DateTime<Utc>,
+    poll_interval_seconds: u64,
+    used_pct: f64,
+    resets_at: Option<ResetsAt>,
+    /// A fetch failed between the reading before this one and this one.
+    after_failure: bool,
+}
+
+/// Take the successful readings of one limit from `observations`.
+fn limit_readings(
+    observations: &[&AllowanceObservation],
+    kind: AllowanceKind,
+) -> Vec<LimitReading> {
+    let mut readings = Vec::with_capacity(observations.len());
+    let mut after_failure = false;
+    for obs in observations {
+        let window = select_window(obs, kind)
+            .filter(|window| obs.fetch_error.is_none() && window.utilization_pct.is_finite());
+        let Some(window) = window else {
+            after_failure = true;
+            continue;
+        };
+        readings.push(LimitReading {
+            observed_at: obs.observed_at.0,
+            poll_interval_seconds: obs.poll_interval_seconds,
+            used_pct: window.utilization_pct.clamp(0.0, 100.0),
+            resets_at: window.resets_at,
+            after_failure,
+        });
+        after_failure = false;
+    }
+    readings
+}
+
+/// Tell whether the reset times prove that two readings belong to the same limit window.
+fn is_same_window(a: &LimitReading, b: &LimitReading) -> bool {
+    a.resets_at.is_some() && !reset_moved(a.resets_at, b.resets_at)
+}
+
+/// Leave out 0% readings of another window that a provider sent while a window was running.
+///
+/// A later reading of the running window proves that it never ended.
+fn without_stray_idle_readings(readings: Vec<LimitReading>) -> Vec<LimitReading> {
+    let mut kept: Vec<LimitReading> = Vec::with_capacity(readings.len());
+    let mut last_used: Option<usize> = None;
+    for mut reading in readings {
+        if reading.used_pct > 0.0 {
+            if let Some(idx) = last_used
+                && is_same_window(&kept[idx], &reading)
+            {
+                let running = kept[idx];
+                let (same_window, stray): (Vec<_>, Vec<_>) = kept
+                    .drain(idx + 1..)
+                    .partition(|idle| is_same_window(&running, idle));
+                reading.after_failure |= stray.iter().any(|idle| idle.after_failure);
+                kept.extend(same_window);
+            }
+            last_used = Some(kept.len());
+        }
+        kept.push(reading);
+    }
+    kept
+}
+
+/// Tell whether `new` belongs to a later limit window than `old`.
+///
+/// The reset time of an unused limit moves with every reading, so it proves nothing.
+fn starts_new_window(old: &LimitReading, new: &LimitReading) -> bool {
+    let reset_passed = old.resets_at.is_some_and(|r| r.0 <= new.observed_at);
+    let dropped = new.used_pct < old.used_pct;
+    old.used_pct > 0.0 && (reset_moved(old.resets_at, new.resets_at) || (reset_passed && dropped))
+}
+
+/// Return the reset time that passed between `old` and `new`, when the readings confirm it.
+fn confirmed_reset(old: &LimitReading, new: &LimitReading) -> Option<DateTime<Utc>> {
+    let reset = old.resets_at?.0;
+    let passed = old.observed_at <= reset && reset <= new.observed_at;
+    let replaced = new.resets_at.is_none_or(|next| reset < next.0);
+    let moved = reset_moved(old.resets_at, new.resets_at);
+    (old.used_pct > 0.0 && passed && replaced && moved).then_some(reset)
+}
+
+/// Split the readings of one limit into chart lines, and collect its resets.
 fn build_series(
     observations: &[&AllowanceObservation],
     kind: AllowanceKind,
 ) -> (Vec<AllowanceSegment>, Vec<AllowanceResetMarker>) {
-    let mut segments: Vec<Vec<AllowancePoint>> = Vec::new();
-    let mut resets: Vec<DateTime<Utc>> = Vec::new();
-    let mut previous: Option<(&AllowanceObservation, &UsageWindow)> = None;
+    let readings = without_stray_idle_readings(limit_readings(observations, kind));
+    let mut segments: Vec<AllowanceSegment> = Vec::new();
+    let mut resets: Vec<AllowanceResetMarker> = Vec::new();
+    let mut previous: Option<&LimitReading> = None;
 
-    for &obs in observations {
-        let window = select_window(obs, kind);
-        if obs.fetch_error.is_some() || window.is_none() {
-            previous = None;
-            continue;
-        }
-        let window = window.expect("checked is_some");
-        if !window.utilization_pct.is_finite() {
-            previous = None;
-            continue;
-        }
-        let used = window.utilization_pct.clamp(0.0, 100.0);
-
-        let split = match previous {
-            None => true,
-            Some((old, old_window)) => {
-                let elapsed =
-                    (obs.observed_at.0 - old.observed_at.0).num_milliseconds() as f64 / 1000.0;
-                // A row's interval is the wait after it, so only the earlier row's applies.
-                let gap = reading_overdue(elapsed, old.poll_interval_seconds);
-                let changed = reset_moved(old_window.resets_at, window.resets_at);
-                let reset_passed = old_window
-                    .resets_at
-                    .is_some_and(|r| r.0 <= obs.observed_at.0);
-
-                if changed
-                    && reset_passed
-                    && let Some(old_reset) = old_window.resets_at
-                    && old.observed_at.0 <= old_reset.0
-                    && window.resets_at.is_none_or(|new_r| old_reset.0 < new_r.0)
-                    && !resets.contains(&old_reset.0)
-                {
-                    resets.push(old_reset.0);
-                }
-
-                let old_used = old_window.utilization_pct.clamp(0.0, 100.0);
-                gap || changed || (reset_passed && used < old_used)
-            }
-        };
-
-        if split {
-            segments.push(Vec::new());
-        }
-        if let Some(seg) = segments.last_mut() {
-            seg.push(AllowancePoint {
-                timestamp: obs.observed_at.0,
-                used_pct: used,
+    for reading in &readings {
+        let new_window = previous.is_none_or(|old| starts_new_window(old, reading));
+        let readings_missing = previous.is_some_and(|old| {
+            let elapsed =
+                (reading.observed_at - old.observed_at).num_milliseconds() as f64 / 1000.0;
+            // A row's interval is the wait after it, so only the earlier row's applies.
+            reading.after_failure || reading_overdue(elapsed, old.poll_interval_seconds)
+        });
+        if new_window || readings_missing {
+            segments.push(AllowanceSegment {
+                points: Vec::new(),
+                continues_window: !new_window
+                    && previous.is_some_and(|old| is_same_window(old, reading)),
             });
         }
-        previous = Some((obs, window));
+        if let Some(segment) = segments.last_mut() {
+            segment.points.push(AllowancePoint {
+                timestamp: reading.observed_at,
+                used_pct: reading.used_pct,
+            });
+        }
+        if let Some(timestamp) = previous.and_then(|old| confirmed_reset(old, reading)) {
+            resets.push(AllowanceResetMarker { timestamp });
+        }
+        previous = Some(reading);
     }
-
-    let segment_models = segments
-        .into_iter()
-        .map(|points| AllowanceSegment { points })
-        .collect();
-    let reset_models = resets
-        .into_iter()
-        .map(|timestamp| AllowanceResetMarker { timestamp })
-        .collect();
-    (segment_models, reset_models)
+    (segments, resets)
 }
 
 #[allow(clippy::too_many_arguments)]

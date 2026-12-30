@@ -400,7 +400,7 @@ pub fn tab_reads_saved_data(tab: i32) -> bool {
     matches!(tab, TAB_PROVIDERS | TAB_USAGE | TAB_PROJECTS)
 }
 
-/// Size of the Usage chart in design pixels (96 DPI).
+/// Size of the Usage chart in design pixels (96 DPI), used until the window has a layout.
 const CHART_DESIGN_SIZE: (i32, i32) = (740, 260);
 
 /// Return the chart's width and height in physical pixels at `dpi`.
@@ -687,7 +687,7 @@ fn sync_allowance_to_window(
         .map(|p| format!("{}: {}", p.provider.label(), p.weekly_reset_label))
         .collect::<Vec<_>>()
         .join("   •   ");
-    window.set_usage_weekly_footer(SharedString::from(footer));
+    window.set_usage_weekly_footer(SharedString::from(format!("Weekly limits:   {footer}")));
 
     if let Some(bmp) = chart_bitmap {
         window.set_usage_chart_image(bitmap_to_slint_image(bmp));

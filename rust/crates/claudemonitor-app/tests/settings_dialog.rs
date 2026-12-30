@@ -17,9 +17,9 @@ use claudemonitor_core::state::{AppState, Msg, reduce};
 use claudemonitor_sources::ProviderRegistry;
 use claudemonitor_win::error::WinError;
 use claudemonitor_win::platform::{AutostartManager, AutostartStore};
-use slint::PlatformError;
 use slint::platform::software_renderer::{MinimalSoftwareWindow, RepaintBufferType};
 use slint::platform::{Platform, WindowAdapter, update_timers_and_animations};
+use slint::{ComponentHandle, PlatformError};
 
 /// Slint platform whose windows exist only in memory.
 struct HeadlessPlatform;
@@ -340,6 +340,46 @@ fn the_usage_filter_follows_the_choice_and_not_the_older_report() {
     );
     assert_eq!(h.dialog.window().get_usage_window_index(), 0);
     assert_eq!(h.dialog.window().get_usage_period_index(), 0);
+}
+
+#[test]
+fn the_usage_chart_is_drawn_for_the_space_it_has() {
+    let h = Harness::open_default();
+    h.dialog.window().set_active_tab(4);
+    h.dialog
+        .window()
+        .window()
+        .set_size(slint::PhysicalSize::new(820, 620));
+    update_timers_and_animations();
+    let (width, height) = h.dialog.chart_pixel_size().expect("chart size");
+    assert!((700..820).contains(&width), "width {width}");
+    assert!((220..620).contains(&height), "height {height}");
+    h.sent();
+
+    h.dialog
+        .window()
+        .window()
+        .set_size(slint::PhysicalSize::new(1020, 720));
+    update_timers_and_animations();
+    assert_eq!(
+        h.dialog.chart_pixel_size(),
+        Some((width + 200, height + 100))
+    );
+    assert!(
+        h.sent().contains(&Msg::StaleCheck),
+        "it must be drawn again"
+    );
+
+    h.dialog.window().set_active_tab(0);
+    update_timers_and_animations();
+    h.sent();
+    h.dialog
+        .window()
+        .window()
+        .set_size(slint::PhysicalSize::new(820, 620));
+    update_timers_and_animations();
+    assert!(h.sent().is_empty(), "a hidden chart must not be drawn");
+    assert_eq!(h.dialog.chart_pixel_size(), Some((width, height)));
 }
 
 #[test]

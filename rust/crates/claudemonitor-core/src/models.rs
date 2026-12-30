@@ -424,6 +424,8 @@ pub struct AllowancePoint {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct AllowanceSegment {
     pub points: Vec<AllowancePoint>,
+    /// The segment before it is the same limit window, so only readings are missing between them.
+    pub continues_window: bool,
 }
 
 /// Confirmed reset marker on the allowance history chart.
