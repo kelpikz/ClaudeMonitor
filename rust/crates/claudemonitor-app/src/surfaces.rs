@@ -41,7 +41,9 @@ impl SurfaceHealth {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum CardOpener {
     /// A click on the tray icon. The card stays open until it is dismissed.
-    Click,
+    TrayClick,
+    /// A click on the taskbar label. The card stays open until it is dismissed.
+    LabelClick,
     /// The pointer rests on the taskbar label. The card closes when the pointer leaves.
     Hover,
 }
@@ -60,6 +62,8 @@ enum CardPhase {
 pub enum CardRender {
     /// Open the card at the cursor and give it the focus.
     Show,
+    /// Open the card above the taskbar label and give it the focus.
+    ShowAboveLabel,
     /// Open the card above the taskbar label and leave the focus where it is.
     Preview,
     /// Draw into the open card and leave its place and the focus alone.
@@ -68,8 +72,8 @@ pub enum CardRender {
     Skip,
 }
 
-/// Decides what a click on the tray icon, a hover over the taskbar label, and a new drawing
-/// do to the usage card.
+/// Decides what a click on the tray icon, a click or a hover on the taskbar label, and a new
+/// drawing do to the usage card.
 pub struct CardToggle {
     phase: Cell<CardPhase>,
 }
@@ -92,7 +96,27 @@ impl CardToggle {
         match self.phase.get() {
             CardPhase::Closed if recently_dismissed => None,
             CardPhase::Closed => {
-                self.phase.set(CardPhase::Opening(CardOpener::Click));
+                self.phase.set(CardPhase::Opening(CardOpener::TrayClick));
+                Some(Msg::OpenCard)
+            }
+            CardPhase::Opening(_) | CardPhase::Open(_) => {
+                self.phase.set(CardPhase::Closed);
+                Some(Msg::CloseCard)
+            }
+        }
+    }
+
+    /// Handle a left click on the taskbar label.
+    ///
+    /// The hover has mostly opened the card already. Then the click keeps it open. Any other
+    /// open card closes. `recently_dismissed` has the same meaning as for `on_click`.
+    pub fn on_label_click(&self, recently_dismissed: bool) -> Option<Msg> {
+        match self.phase.get() {
+            CardPhase::Closed if recently_dismissed => None,
+            CardPhase::Closed
+            | CardPhase::Opening(CardOpener::Hover)
+            | CardPhase::Open(CardOpener::Hover) => {
+                self.phase.set(CardPhase::Opening(CardOpener::LabelClick));
                 Some(Msg::OpenCard)
             }
             CardPhase::Opening(_) | CardPhase::Open(_) => {
@@ -129,7 +153,8 @@ impl CardToggle {
             CardPhase::Opening(opener) => {
                 self.phase.set(CardPhase::Open(opener));
                 match opener {
-                    CardOpener::Click => CardRender::Show,
+                    CardOpener::TrayClick => CardRender::Show,
+                    CardOpener::LabelClick => CardRender::ShowAboveLabel,
                     CardOpener::Hover => CardRender::Preview,
                 }
             }

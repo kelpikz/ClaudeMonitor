@@ -15,13 +15,14 @@ use claudemonitor_core::models::{
 };
 use claudemonitor_core::placement::place_taskbar_label;
 use claudemonitor_core::time::{ObservedAt, ResetsAt};
-use claudemonitor_win::bridge::pump_pending_messages;
+use claudemonitor_win::bridge::{Win32MessageWindow, pump_pending_messages};
+use claudemonitor_win::pointer::PointerEvent;
 use claudemonitor_win::taskbar::{
     REPOSITION_TIMER_ID, TaskbarLabelSurface, discover_taskbar_geometry, filter_sibling_rects,
     is_shell_chrome_class, label_window_rect,
 };
 use claudemonitor_win::tray::{
-    TrayAction, TrayMenuState, TraySurface, WM_TRAY_CALLBACK, clamp_tooltip,
+    TrayAction, TrayMenuState, TraySurface, WM_TRAY_CALLBACK, clamp_tooltip, request_tray_menu,
 };
 use claudemonitor_win::usage_card::{UsageCardSurface, anchor_card_rect, top_center};
 use windows::Win32::Foundation::{HWND, POINT, RECT};
@@ -31,8 +32,9 @@ use windows::Win32::UI::HiDpi::{
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::GetActiveWindow;
 use windows::Win32::UI::WindowsAndMessaging::{
-    DestroyWindow, GetForegroundWindow, GetWindowRect, IsWindowVisible, SendMessageW, WA_INACTIVE,
-    WM_ACTIVATE, WM_DISPLAYCHANGE, WM_DPICHANGED, WM_KEYDOWN, WM_LBUTTONUP, WM_SETTINGCHANGE,
+    DestroyWindow, GetForegroundWindow, GetWindowRect, IsWindowVisible, MA_NOACTIVATE,
+    SendMessageW, WA_INACTIVE, WM_ACTIVATE, WM_DISPLAYCHANGE, WM_DPICHANGED, WM_KEYDOWN,
+    WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEACTIVATE, WM_RBUTTONDOWN, WM_RBUTTONUP, WM_SETTINGCHANGE,
     WM_TIMER, WindowFromPoint,
 };
 
@@ -618,46 +620,111 @@ fn send_mouse(hwnd: HWND, msg: u32) {
     unsafe { SendMessageW(hwnd, msg, None, None) };
 }
 
-#[test]
-fn the_label_reports_when_a_hover_starts_and_ends() {
-    use_physical_pixels();
-    if discover_taskbar_geometry(None).is_err() {
-        return;
-    }
+/// Show a label next to the tray and record what the pointer does to it.
+fn label_with_recorded_pointer() -> (TaskbarLabelSurface, Rc<RefCell<Vec<PointerEvent>>>) {
     let mut surface = TaskbarLabelSurface::new(Box::new(|taskbar, tray, w, h, _| {
         Ok(slot_left_of_tray(taskbar, tray, w, h, 0))
     }))
     .expect("create surface");
-    let hovers = Rc::new(RefCell::new(Vec::new()));
-    let hovers_cb = Rc::clone(&hovers);
-    surface.set_on_hover(move |hovering| hovers_cb.borrow_mut().push(hovering));
+    let events = Rc::new(RefCell::new(Vec::new()));
+    let events_cb = Rc::clone(&events);
+    surface.set_on_pointer(move |event| events_cb.borrow_mut().push(event));
     assert_eq!(surface.screen_rect(), None, "a hidden label has no place");
+    surface
+        .apply(&sample_label_view(), true, ThemeMode::Dark)
+        .expect("shown");
+    (surface, events)
+}
+
+#[test]
+fn the_label_reports_when_a_hover_starts_and_ends() {
+    use PointerEvent::{Leave, Rest};
+    use_physical_pixels();
+    if discover_taskbar_geometry(None).is_err() {
+        return;
+    }
+    let (mut surface, events) = label_with_recorded_pointer();
     let view = sample_label_view();
-    surface.apply(&view, true, ThemeMode::Dark).expect("shown");
     let hwnd = surface.window_handle().hwnd();
     assert_eq!(surface.screen_rect(), Some(screen_rect(hwnd)));
 
     send_mouse(hwnd, WM_MOUSELEAVE);
-    assert_eq!(*hovers.borrow(), Vec::<bool>::new(), "nothing had started");
+    assert_eq!(events.take(), [], "nothing had started");
     send_mouse(hwnd, WM_MOUSEHOVER);
     send_mouse(hwnd, WM_MOUSEHOVER);
-    assert_eq!(*hovers.borrow(), vec![true]);
+    assert_eq!(events.take(), [Rest]);
     send_mouse(hwnd, WM_MOUSELEAVE);
-    assert_eq!(*hovers.borrow(), vec![true, false]);
+    assert_eq!(events.take(), [Leave]);
 
     // A label that disappears below the pointer ends the hover too.
     send_mouse(hwnd, WM_MOUSEHOVER);
     surface.hide();
-    assert_eq!(*hovers.borrow(), vec![true, false, true, false]);
+    assert_eq!(events.take(), [Rest, Leave]);
 
     // The same is true when Explorer destroys it, and the new window reports hovers again.
     surface.apply(&view, true, ThemeMode::Dark).expect("shown");
     send_mouse(hwnd, WM_MOUSEHOVER);
     unsafe { DestroyWindow(hwnd) }.expect("destroy label window");
     surface.apply(&view, true, ThemeMode::Dark).expect("again");
-    assert_eq!(hovers.borrow()[4..], [true, false]);
+    assert_eq!(events.take(), [Rest, Leave]);
     send_mouse(surface.window_handle().hwnd(), WM_MOUSEHOVER);
-    assert_eq!(hovers.borrow().last(), Some(&true));
+    assert_eq!(events.take(), [Rest]);
+}
+
+#[test]
+fn the_label_reports_clicks_that_start_and_end_on_it() {
+    use PointerEvent::{Leave, LeftClick, Rest, RightClick};
+    use_physical_pixels();
+    if discover_taskbar_geometry(None).is_err() {
+        return;
+    }
+    let (surface, events) = label_with_recorded_pointer();
+    let hwnd = surface.window_handle().hwnd();
+
+    send_mouse(hwnd, WM_LBUTTONUP);
+    send_mouse(hwnd, WM_RBUTTONUP);
+    assert_eq!(events.take(), [], "the press was on another window");
+    send_mouse(hwnd, WM_LBUTTONDOWN);
+    send_mouse(hwnd, WM_MOUSELEAVE);
+    send_mouse(hwnd, WM_LBUTTONUP);
+    assert_eq!(events.take(), [], "the pointer left between the two");
+
+    send_mouse(hwnd, WM_MOUSEHOVER);
+    send_mouse(hwnd, WM_LBUTTONDOWN);
+    send_mouse(hwnd, WM_LBUTTONUP);
+    assert_eq!(events.take(), [Rest, LeftClick]);
+
+    // The menu takes the place of the preview.
+    send_mouse(hwnd, WM_RBUTTONDOWN);
+    send_mouse(hwnd, WM_RBUTTONUP);
+    assert_eq!(events.take(), [Leave, RightClick]);
+
+    // A press must not activate the taskbar, or an open card would close too early.
+    let answer = unsafe { SendMessageW(hwnd, WM_MOUSEACTIVATE, None, None) };
+    assert_eq!(answer.0, MA_NOACTIVATE as isize);
+}
+
+#[test]
+fn the_tray_menu_can_be_opened_from_another_surface() {
+    let received = Rc::new(RefCell::new(Vec::new()));
+    let received_cb = Rc::clone(&received);
+    let window = Win32MessageWindow::new_hidden(
+        "ClaudeMonitorTrayMenuRequestTest",
+        move |_, msg, _, lparam| {
+            if msg == WM_TRAY_CALLBACK {
+                received_cb.borrow_mut().push(lparam.0 as u32);
+            }
+            None
+        },
+    )
+    .expect("create window");
+    request_tray_menu(window.handle()).expect("post request");
+    pump_pending_messages();
+    assert_eq!(
+        received.take(),
+        [WM_RBUTTONUP],
+        "same as a click on the icon"
+    );
 }
 
 #[test]

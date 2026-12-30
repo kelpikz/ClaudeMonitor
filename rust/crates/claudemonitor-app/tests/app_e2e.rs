@@ -1312,3 +1312,50 @@ fn hovering_the_label_shows_current_data_of_every_provider_until_the_pointer_lea
     assert_eq!(drawn_card(runtime.dispatch(msg)), None);
     assert!(!runtime.state().card_open);
 }
+
+#[test]
+fn clicking_the_label_keeps_current_data_open_until_the_next_click() {
+    let clock = FakeClock::at(t0());
+    let mut runtime = runtime_with(both_providers_config(), &clock);
+    let card = CardToggle::default();
+    runtime.dispatch(Msg::Tick);
+    runtime.dispatch(Msg::Fetched(ok_reading(
+        ProviderId::Claude,
+        t0(),
+        3.0,
+        40.0,
+    )));
+    runtime.dispatch(Msg::Fetched(err_reading(
+        ProviderId::Codex,
+        t0(),
+        FetchError::BadResponse,
+        200,
+        None,
+    )));
+
+    runtime.dispatch(card.on_hover_start().expect("preview"));
+    card.on_render();
+    let msg = card.on_label_click(false).expect("a click opens the card");
+    let view = drawn_card(runtime.dispatch(msg)).expect("card");
+    assert_eq!(card.on_render(), CardRender::ShowAboveLabel);
+    assert_eq!(view.providers[0].five_hour.remaining_pct, Some(97));
+    assert_eq!(view.providers[1].five_hour.remaining_pct, None);
+    assert!(view.providers[1].error_summary.is_some());
+
+    assert_eq!(card.on_hover_end(), None);
+    assert!(
+        runtime.state().card_open,
+        "the pointer left, the card stays"
+    );
+    let refreshed = runtime.dispatch(Msg::Fetched(ok_reading(
+        ProviderId::Claude,
+        clock.now(),
+        10.0,
+        41.0,
+    )));
+    let refreshed = drawn_card(refreshed).expect("refreshed card");
+    assert_eq!(refreshed.providers[0].five_hour.remaining_pct, Some(90));
+
+    runtime.dispatch(card.on_label_click(false).expect("the next click closes"));
+    assert!(!runtime.state().card_open);
+}

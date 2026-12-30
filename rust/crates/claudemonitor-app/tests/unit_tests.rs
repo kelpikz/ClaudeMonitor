@@ -745,6 +745,50 @@ fn hovering_the_label_leaves_a_clicked_card_open() {
 }
 
 #[test]
+fn a_label_click_keeps_the_previewed_card_open_after_the_pointer_leaves() {
+    let card = CardToggle::default();
+    card.on_hover_start();
+    card.on_render();
+    assert_eq!(card.on_label_click(false), Some(Msg::OpenCard));
+    assert_eq!(card.on_render(), CardRender::ShowAboveLabel);
+    assert_eq!(card.on_hover_end(), None, "the card stays open");
+    assert_eq!(card.on_render(), CardRender::Update);
+
+    assert_eq!(card.on_label_click(false), Some(Msg::CloseCard));
+    assert_eq!(card.on_render(), CardRender::Skip);
+}
+
+#[test]
+fn a_label_click_before_the_hover_opens_the_card() {
+    let card = CardToggle::default();
+    assert_eq!(card.on_label_click(false), Some(Msg::OpenCard));
+    assert_eq!(card.on_hover_start(), None);
+    assert_eq!(card.on_render(), CardRender::ShowAboveLabel);
+    assert_eq!(card.on_hover_end(), None);
+    assert!(card.is_open());
+}
+
+#[test]
+fn a_label_click_during_the_first_drawing_of_a_preview_opens_the_card() {
+    let card = CardToggle::default();
+    card.on_hover_start();
+    assert_eq!(card.on_label_click(false), Some(Msg::OpenCard));
+    assert_eq!(card.on_render(), CardRender::ShowAboveLabel);
+}
+
+#[test]
+fn a_label_click_closes_a_card_that_the_tray_opened() {
+    let card = CardToggle::default();
+    card.on_click(false);
+    card.on_render();
+    assert_eq!(card.on_label_click(false), Some(Msg::CloseCard));
+
+    // The press already closed the card, so the release must not open it again.
+    assert_eq!(card.on_label_click(true), None);
+    assert!(!card.is_open());
+}
+
+#[test]
 fn a_tray_click_after_a_preview_opens_the_card() {
     let card = CardToggle::default();
     card.on_hover_start();

@@ -254,6 +254,12 @@ impl Drop for TraySurface {
     }
 }
 
+/// Ask the tray window behind `tray` to open its menu at the pointer, as a right click on the
+/// icon does.
+pub fn request_tray_menu(tray: Win32WindowHandle) -> Result<(), WinError> {
+    tray.post_message(WM_TRAY_CALLBACK, 0, WM_RBUTTONUP as isize)
+}
+
 /// Clamp a tray tooltip to at most 127 UTF-16 code units, appending `'…'` if truncated.
 pub fn clamp_tooltip(text: &str) -> String {
     if text.encode_utf16().count() <= MAX_TOOLTIP_UTF16 {

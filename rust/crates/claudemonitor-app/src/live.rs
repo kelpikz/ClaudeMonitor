@@ -21,13 +21,15 @@ use claudemonitor_sources::{
     AllowanceHistoryStore, CliRunner, ConfigStore, ProviderRegistry, SessionHistoryStore,
     codex_home,
 };
+use claudemonitor_win::bridge::Win32WindowHandle;
 use claudemonitor_win::chart_art::render_allowance_chart;
 use claudemonitor_win::d2d::{D2dRenderer, RgbaBitmap};
 use claudemonitor_win::dpi::{detect_apps_theme, detect_system_theme, system_dpi};
 use claudemonitor_win::error::WinError;
 use claudemonitor_win::platform::{AutostartManager, copy_text_to_clipboard};
+use claudemonitor_win::pointer::PointerEvent;
 use claudemonitor_win::taskbar::TaskbarLabelSurface;
-use claudemonitor_win::tray::{TrayAction, TrayMenuState, TraySurface};
+use claudemonitor_win::tray::{TrayAction, TrayMenuState, TraySurface, request_tray_menu};
 use claudemonitor_win::usage_card::{UsageCardSurface, top_center};
 
 use crate::inbox::Inbox;
@@ -73,6 +75,7 @@ pub struct LiveEffectExecutor {
     tray: Option<TraySurface>,
     taskbar: Option<TaskbarLabelSurface>,
     taskbar_health: Rc<SurfaceHealth>,
+    label_pointer: LabelPointer,
     usage_card: SharedCard,
     card_toggle: Rc<CardToggle>,
     settings_deps: Rc<SettingsDialogDeps>,
@@ -102,7 +105,13 @@ impl LiveEffectExecutor {
         let tray = create_tray(&inbox, &card_toggle, &usage_card, timer.handle());
 
         let taskbar_health = Rc::new(SurfaceHealth::new(SurfaceId::TaskbarLabel));
-        let taskbar = create_taskbar(&inbox, &taskbar_health, &card_toggle);
+        let label_pointer = LabelPointer {
+            inbox: inbox.clone(),
+            card_toggle: Rc::clone(&card_toggle),
+            usage_card: Rc::clone(&usage_card),
+            tray: tray.as_ref().map(TraySurface::window_handle),
+        };
+        let taskbar = create_taskbar(&inbox, &taskbar_health, &label_pointer);
 
         let write_targets = Arc::new(WriteTargets {
             config_store,
@@ -126,6 +135,7 @@ impl LiveEffectExecutor {
             tray,
             taskbar,
             taskbar_health,
+            label_pointer,
             usage_card,
             card_toggle,
             settings_deps: Rc::new(SettingsDialogDeps {
@@ -269,7 +279,7 @@ impl LiveEffectExecutor {
     fn render_taskbar(&mut self, view: &TaskbarLabelView, state: &AppState, inbox: &Inbox) {
         if self.taskbar.is_none() {
             // It could not be created before. A failure is reported again by this call.
-            self.taskbar = create_taskbar(inbox, &self.taskbar_health, &self.card_toggle);
+            self.taskbar = create_taskbar(inbox, &self.taskbar_health, &self.label_pointer);
         }
         let Some(taskbar) = self.taskbar.as_mut() else {
             return;
@@ -312,6 +322,7 @@ impl LiveEffectExecutor {
             (CardRender::Preview, None) => Err(SurfaceFailureReason::WindowUnavailable(
                 "the taskbar label is hidden".to_string(),
             )),
+            (CardRender::ShowAboveLabel, anchor) => card.show(view, anchor, theme),
             (CardRender::Show, _) => card.show(view, None, theme),
         };
         if let Err(reason) = opened {
@@ -382,6 +393,53 @@ fn start_writer(targets: &Arc<WriteTargets>) -> Option<OrderedWriter<WriteJob>> 
         .ok()
 }
 
+/// Return whether the click that is handled now has already closed the usage card.
+fn dismissed_by_click(usage_card: &SharedCard) -> bool {
+    usage_card.try_borrow().is_ok_and(|card| {
+        card.as_ref()
+            .is_some_and(|card| card.recently_dismissed(DISMISSING_CLICK))
+    })
+}
+
+/// Everything that the pointer on the taskbar label can act on.
+#[derive(Clone)]
+struct LabelPointer {
+    inbox: Inbox,
+    card_toggle: Rc<CardToggle>,
+    usage_card: SharedCard,
+    /// The window that owns the menu of the tray icon.
+    tray: Option<Win32WindowHandle>,
+}
+
+impl LabelPointer {
+    /// Show or close the usage card, or open the menu of the tray icon.
+    fn handle(&self, event: PointerEvent) {
+        let msg = match event {
+            PointerEvent::Rest => self.card_toggle.on_hover_start(),
+            PointerEvent::Leave => self.card_toggle.on_hover_end(),
+            PointerEvent::LeftClick => self
+                .card_toggle
+                .on_label_click(dismissed_by_click(&self.usage_card)),
+            PointerEvent::RightClick => {
+                self.open_menu();
+                None
+            }
+        };
+        if let Some(msg) = msg {
+            self.inbox.send(msg);
+        }
+    }
+
+    /// Open the menu of the tray icon at the pointer.
+    fn open_menu(&self) {
+        if let Some(tray) = self.tray
+            && let Err(err) = request_tray_menu(tray)
+        {
+            tracing::warn!(error = %err, "the tray menu could not be opened");
+        }
+    }
+}
+
 /// Create the tray icon and connect its clicks and menu to the inbox.
 fn create_tray(
     inbox: &Inbox,
@@ -394,11 +452,7 @@ fn create_tray(
     let usage_card = Rc::clone(usage_card);
     let on_action = move |action| match action {
         TrayAction::LeftClick => {
-            let dismissed_by_click = usage_card.try_borrow().is_ok_and(|card| {
-                card.as_ref()
-                    .is_some_and(|card| card.recently_dismissed(DISMISSING_CLICK))
-            });
-            if let Some(msg) = card_toggle.on_click(dismissed_by_click) {
+            if let Some(msg) = card_toggle.on_click(dismissed_by_click(&usage_card)) {
                 inbox.send(msg);
             }
         }
@@ -432,29 +486,19 @@ fn create_usage_card(inbox: &Inbox, card_toggle: &Rc<CardToggle>) -> SharedCard 
     ))
 }
 
-/// Create the taskbar label and connect a hover over it to the usage card.
+/// Create the taskbar label and connect the pointer on it to the card and the menu.
 ///
 /// A failure, now or at a later reposition, goes to the inbox.
 fn create_taskbar(
     inbox: &Inbox,
     health: &Rc<SurfaceHealth>,
-    card_toggle: &Rc<CardToggle>,
+    pointer: &LabelPointer,
 ) -> Option<TaskbarLabelSurface> {
     // Both sides of this callback use screen coordinates. The surface converts them itself.
     match TaskbarLabelSurface::new(Box::new(place_taskbar_label)) {
         Ok(mut surface) => {
-            let hover_inbox = inbox.clone();
-            let card_toggle = Rc::clone(card_toggle);
-            surface.set_on_hover(move |hovering| {
-                let msg = if hovering {
-                    card_toggle.on_hover_start()
-                } else {
-                    card_toggle.on_hover_end()
-                };
-                if let Some(msg) = msg {
-                    hover_inbox.send(msg);
-                }
-            });
+            let pointer = pointer.clone();
+            surface.set_on_pointer(move |event| pointer.handle(event));
             let inbox = inbox.clone();
             let health = Rc::clone(health);
             surface.set_on_reposition_failed(move |reason| inbox.send(health.on_failed(reason)));
