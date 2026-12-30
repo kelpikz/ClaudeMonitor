@@ -5,7 +5,6 @@ use std::cell::Cell;
 use std::fs;
 use std::io::{self, Write};
 use std::os::windows::fs::OpenOptionsExt;
-use std::path::Path;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant};
@@ -265,10 +264,9 @@ fn project_rows_filters_by_provider_and_formats_cost_and_tokens() {
 // ---------------------------------------------------------------------------------------------
 
 #[test]
-fn the_mutex_name_is_the_one_the_python_application_uses() {
-    let python_main = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../claudemonitor/main.py");
-    let source = fs::read_to_string(python_main).unwrap();
-    assert!(source.contains(&format!("\"{SINGLE_INSTANCE_MUTEX}\"")));
+fn the_single_instance_mutex_name_stays_stable_for_upgrades() {
+    // Must match the retired v0.1 Python release so an upgrade never runs two instances together.
+    assert_eq!(SINGLE_INSTANCE_MUTEX, "ClaudeMonitor.SingleInstance");
 }
 
 #[test]
