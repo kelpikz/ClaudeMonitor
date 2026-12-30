@@ -35,10 +35,9 @@ rust/
     claudemonitor-sources/ — I/O adapters and persistence:
       source.rs           — ReadingSource trait + ProviderRegistry
       cli_session.rs      — NDJSON stdio subprocess harness with Windows Job Object tree cleanup
-      claude.rs           — ClaudeCliSource (`claude` stream-json control protocol) + legacy OAuth helpers
+      claude.rs           — ClaudeCliSource (`claude` stream-json control protocol)
       codex.rs            — CodexCliSource (`codex app-server` JSON-RPC 2.0) + config.toml default model/MCP reader
       cli_runner.rs       — shared per-provider mutex + quiet %TEMP% working dir + Job Object + taskkill fallback
-      http.rs             — shared ureq HTTP client and closed FetchError ladder
       allowance_store.rs  — WAL SQLite allowance-history.sqlite3 (8-day retention, Python v1 migration)
       session_store.rs    — incremental WAL SQLite session-usage-rust.sqlite3 cache (FILE_SHARE_DELETE)
       config_store.rs     — atomic toml_edit config persistence (preserves comments/unknown keys, backs up corrupt TOML)
@@ -74,6 +73,7 @@ rust/
 ```
 tools/
   generate_app_icon.py    — regenerates rust/assets/ClaudeMonitor.ico and rust/assets/app_icon.png
+  generate_hero_banner.py — regenerates assets/claudemonitor-hero.png from rust/assets/app_icon_source.png
   extract_codex_glyph.py  — extracts OpenAI mark into rust/assets/codex_glyph.png
 docs/                     — local-only (gitignored in .gitignore):
   rewrite/plan.md         — Rust rewrite architecture and product decisions
@@ -144,7 +144,7 @@ Claude and Codex flow through the same `ReadingSource` trait, `PollScheduler`, `
 - **Usage probes use CLI stdio protocols** (`cli_session.rs`): `ClaudeCliSource` speaks Claude Code's `stream-json` control protocol (`initialize` → auth check → `get_usage` with `skip_behaviors: true`), and `CodexCliSource` speaks `codex app-server` JSON-RPC 2.0 (`initialize` → `account/read` → `config/read` → `account/rateLimits/read`).
 - **One mutex per provider**: `ProviderRegistry` and `LiveEffectExecutor` share one `Arc<CliRunner>` so usage probes and automatic/manual CLI nudges never run concurrently for the same provider (concurrent Codex runs can race refresh-token rotation and sign the user out).
 - **Process-tree cleanup**: Every CLI child is spawned with `CREATE_NO_WINDOW | CREATE_SUSPENDED`, assigned to a Windows Job Object before resuming, and falls back to `taskkill /T /F` so `.cmd` shims cannot leave orphan grandchildren holding pipes.
-- **Single-instance mutex**: `ClaudeMonitor.SingleInstance` matches the legacy Python app so two versions never run side-by-side.
+- **Single-instance mutex**: `ClaudeMonitor.SingleInstance` matches the retired v0.1 Python app so two versions never run side-by-side.
 - **Codex is off by default** (`[codex] enabled = false` in `DEFAULT_TOML`), so users without Codex keep a green icon until they enable it in **Settings…** → **Providers**.
 
 ### A lean nudge

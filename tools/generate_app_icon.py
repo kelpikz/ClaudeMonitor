@@ -3,6 +3,9 @@
 Produces:
 - ``rust/assets/ClaudeMonitor.ico`` — multi-resolution Windows icon (16..256 px)
 - ``rust/assets/app_icon.png`` — 64x64 RGBA PNG embedded as the Slint Settings window icon
+
+Run with Pillow installed:
+    uv run --no-project --with pillow python tools/generate_app_icon.py
 """
 from __future__ import annotations
 

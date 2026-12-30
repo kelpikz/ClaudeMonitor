@@ -8,7 +8,7 @@ The mask is greyscale: white where the mark is, black where it is not. Colour
 is applied later, because the taskbar label paints the glyph in the same tone
 as the text beside it and that tone follows the Windows theme.
 
-    python tools/extract_codex_glyph.py
+    uv run --no-project --with pillow python tools/extract_codex_glyph.py
 
 The source asset is the extension's own ``blossom.dark.png`` — a black tile
 carrying the mark in white ink, so the mark is simply the tile's luminance.

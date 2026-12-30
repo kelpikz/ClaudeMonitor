@@ -22,6 +22,6 @@ pub mod writer;
 
 /// Name of the mutex that allows one running monitor.
 ///
-/// The Python application uses the same name. Two monitors would renew the same Codex token
-/// at the same time, and OpenAI can then sign the user out.
+/// The retired v0.1 Python application used the same name. Two monitors would renew the same
+/// Codex token at the same time, and OpenAI can then sign the user out.
 pub const SINGLE_INSTANCE_MUTEX: &str = "ClaudeMonitor.SingleInstance";

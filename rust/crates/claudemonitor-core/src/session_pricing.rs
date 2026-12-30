@@ -1,9 +1,8 @@
 //! Offline, versioned API list-price estimates for local CLI usage records.
+//!
+//! Embedded API list-price snapshot date: 2026-10-25.
 
 use crate::models::UsageRecord;
-
-/// Snapshot date of the embedded API list-price table.
-pub const PRICING_DATE: &str = "2026-10-25";
 
 /// Disjoint token cost breakdown and cache-read savings in US dollars.
 #[derive(Debug, Clone, Copy, PartialEq)]

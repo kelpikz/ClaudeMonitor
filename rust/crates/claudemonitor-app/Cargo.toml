@@ -14,10 +14,8 @@ claudemonitor-sources.workspace = true
 claudemonitor-win.workspace = true
 chrono.workspace = true
 png.workspace = true
-serde.workspace = true
 serde_json.workspace = true
 slint.workspace = true
-thiserror.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
 

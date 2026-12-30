@@ -57,14 +57,6 @@ impl ProviderId {
         }
     }
 
-    /// Brand/chart hex color string.
-    pub const fn chart_color_hex(self) -> &'static str {
-        match self {
-            ProviderId::Claude => "#db8259",
-            ProviderId::Codex => "#8d9bd4",
-        }
-    }
-
     /// Parse a provider key string.
     pub fn from_key(key: &str) -> Option<Self> {
         match key {
@@ -104,18 +96,6 @@ impl EffortLevel {
     pub const fn as_str(self) -> &'static str {
         match self {
             EffortLevel::Default => "",
-            EffortLevel::Low => "low",
-            EffortLevel::Medium => "medium",
-            EffortLevel::High => "high",
-            EffortLevel::XHigh => "xhigh",
-            EffortLevel::Max => "max",
-        }
-    }
-
-    /// Human-readable label for settings dropdowns.
-    pub const fn display_label(self) -> &'static str {
-        match self {
-            EffortLevel::Default => "Default (low)",
             EffortLevel::Low => "low",
             EffortLevel::Medium => "medium",
             EffortLevel::High => "high",

@@ -58,7 +58,7 @@ pub const CODEX_DARK_THEME_RGB: (u8, u8, u8) = (245, 245, 245);
 /// High-contrast near-black RGB color for Codex's mark on light surfaces.
 pub const CODEX_LIGHT_THEME_RGB: (u8, u8, u8) = (26, 26, 26);
 
-/// Claude starburst geometry proportions (11 tapered rays around center), as in `icon_art.py`.
+/// Claude starburst geometry proportions (11 tapered rays around center).
 const CLAUDE_RAY_COUNT: usize = 11;
 const CLAUDE_RAY_INNER_RADIUS: f32 = 0.06;
 const CLAUDE_RAY_OUTER_RADIUS: f32 = 0.47;

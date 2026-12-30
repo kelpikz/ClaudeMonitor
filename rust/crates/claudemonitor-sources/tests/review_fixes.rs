@@ -2,8 +2,7 @@
 #![cfg(windows)]
 
 use std::fs::{self, OpenOptions};
-use std::io::{Read, Write};
-use std::net::TcpListener;
+use std::io::Write;
 use std::os::windows::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -15,13 +14,11 @@ use claudemonitor_core::config::Config;
 use claudemonitor_core::models::{
     AllowanceObservation, EffortLevel, FetchError, ParsedLog, ProviderId, UsageRecord, UsageWindow,
 };
-use claudemonitor_core::scheduler::MAX_RETRY_AFTER_SECONDS;
 use claudemonitor_core::session_logs::parse_claude_log;
 use claudemonitor_core::time::ObservedAt;
 use claudemonitor_sources::session_store::{SESSION_CACHE_VERSION, default_session_db_path};
 use claudemonitor_sources::{
-    AllowanceHistoryStore, ConfigStore, SessionHistoryStore, claude, codex, get_json, http,
-    run_cli_process,
+    AllowanceHistoryStore, ConfigStore, SessionHistoryStore, claude, codex, run_cli_process,
 };
 use rusqlite::{Connection, params};
 use serde_json::json;
@@ -569,44 +566,7 @@ fn a_locked_file_is_never_overwritten() {
     assert_eq!(names, [path]);
 }
 
-// ---------------------------------------------------------------- L1 / L2 / L7: HTTP and parsers
-
-#[test]
-fn retry_after_is_clamped_to_one_day() {
-    let max = Some(MAX_RETRY_AFTER_SECONDS);
-    let parse = http::parse_retry_after_seconds;
-    assert_eq!(parse(Some("86400")), max);
-    assert_eq!(parse(Some("86401")), max);
-    assert_eq!(parse(Some("99999999999999999999999")), max);
-    assert_eq!(parse(Some("86399")), Some(86_399));
-}
-
-#[test]
-fn a_redirect_is_offline_and_is_not_followed() {
-    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-    let base = format!("http://{}", listener.local_addr().unwrap());
-    let location = format!("{base}/login");
-    let server = thread::spawn(move || {
-        let (mut stream, _) = listener.accept().unwrap();
-        let mut request = [0u8; 2048];
-        let _ = stream.read(&mut request);
-        write!(
-            stream,
-            "HTTP/1.1 302 Found\r\nLocation: {location}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
-        )
-        .unwrap();
-        drop(stream);
-        // A client that follows the redirect would connect a second time.
-        listener.set_nonblocking(true).unwrap();
-        thread::sleep(Duration::from_millis(300));
-        listener.accept().is_ok()
-    });
-
-    let failure = get_json(&format!("{base}/usage"), &[], Duration::from_secs(3)).unwrap_err();
-    assert_eq!(failure.error, FetchError::Offline);
-    assert_eq!(failure.status_code, Some(302));
-    assert!(!server.join().unwrap(), "the redirect was followed");
-}
+// ---------------------------------------------------------------- L1 / L2 / L7: usage parsers
 
 #[test]
 fn an_empty_window_object_is_an_absent_window() {

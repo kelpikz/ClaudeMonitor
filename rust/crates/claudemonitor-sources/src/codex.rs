@@ -431,9 +431,7 @@ pub fn classify_codex_rpc_error(_code: Option<i64>, message: &str) -> FetchError
 fn classify_session_error(err: &SessionError) -> FetchError {
     match err {
         SessionError::Timeout => FetchError::Timeout,
-        SessionError::TooManyStrayLines | SessionError::InvalidProtocol(_) => {
-            FetchError::BadResponse
-        }
+        SessionError::TooManyStrayLines => FetchError::BadResponse,
         SessionError::ProcessExited { stderr_tail, .. } => {
             if stderr_tail.is_empty() {
                 FetchError::Unknown
