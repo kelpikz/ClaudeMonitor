@@ -665,8 +665,13 @@ fn the_label_reports_when_a_hover_starts_and_ends() {
     surface.apply(&view, true, ThemeMode::Dark).expect("shown");
     send_mouse(hwnd, WM_MOUSEHOVER);
     unsafe { DestroyWindow(hwnd) }.expect("destroy label window");
+    assert_eq!(
+        events.take(),
+        [Rest, Leave],
+        "at once, not at the next apply"
+    );
     surface.apply(&view, true, ThemeMode::Dark).expect("again");
-    assert_eq!(events.take(), [Rest, Leave]);
+    assert_eq!(events.take(), []);
     send_mouse(surface.window_handle().hwnd(), WM_MOUSEHOVER);
     assert_eq!(events.take(), [Rest]);
 }
@@ -688,6 +693,14 @@ fn the_label_reports_clicks_that_start_and_end_on_it() {
     send_mouse(hwnd, WM_MOUSELEAVE);
     send_mouse(hwnd, WM_LBUTTONUP);
     assert_eq!(events.take(), [], "the pointer left between the two");
+    send_mouse(hwnd, WM_LBUTTONDOWN);
+    send_mouse(hwnd, WM_RBUTTONUP);
+    send_mouse(hwnd, WM_LBUTTONUP);
+    assert_eq!(
+        events.take(),
+        [LeftClick],
+        "the other button does not count"
+    );
 
     send_mouse(hwnd, WM_MOUSEHOVER);
     send_mouse(hwnd, WM_LBUTTONDOWN);
@@ -735,7 +748,8 @@ fn the_whole_label_rectangle_gets_the_mouse() {
     }
     // Far from the tray, so a label of a running app does not cover this one.
     let mut surface = TaskbarLabelSurface::new(Box::new(|taskbar, tray, w, h, _| {
-        Ok(slot_left_of_tray(taskbar, tray, w, h, 600))
+        let shift = (tray.left - taskbar.left - w) / 2;
+        Ok(slot_left_of_tray(taskbar, tray, w, h, shift))
     }))
     .expect("create surface");
     surface
@@ -768,9 +782,8 @@ fn a_card_preview_opens_above_the_label_without_taking_focus() {
     assert!(unsafe { IsWindowVisible(hwnd) }.as_bool());
     assert_ne!(unsafe { GetActiveWindow() }, hwnd);
     assert!(screen_rect(hwnd).bottom <= label.top);
-    card.hide();
-    assert!(!card.is_visible());
 
+    // A click on the label changes the open preview into a card with the focus.
     card.show(
         &sample_card_view(),
         Some(top_center(label)),
@@ -778,5 +791,7 @@ fn a_card_preview_opens_above_the_label_without_taking_focus() {
     )
     .expect("clicked card");
     assert_eq!(unsafe { GetActiveWindow() }, hwnd, "a click does activate");
+    assert!(card.is_visible());
     card.hide();
+    assert!(!card.is_visible());
 }

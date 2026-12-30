@@ -108,7 +108,6 @@ impl LiveEffectExecutor {
         let label_pointer = LabelPointer {
             inbox: inbox.clone(),
             card_toggle: Rc::clone(&card_toggle),
-            usage_card: Rc::clone(&usage_card),
             tray: tray.as_ref().map(TraySurface::window_handle),
         };
         let taskbar = create_taskbar(&inbox, &taskbar_health, &label_pointer);
@@ -310,7 +309,7 @@ impl LiveEffectExecutor {
             .as_ref()
             .and_then(TaskbarLabelSurface::screen_rect)
             .map(top_center);
-        let opened = match (self.card_toggle.on_render(), label_top) {
+        let opened = match (self.card_toggle.on_render(card.is_visible()), label_top) {
             (CardRender::Skip, _) => Ok(()),
             (CardRender::Update, _) => {
                 if let Err(err) = card.update_if_visible(view, theme) {
@@ -319,10 +318,10 @@ impl LiveEffectExecutor {
                 Ok(())
             }
             (CardRender::Preview, Some(anchor)) => card.preview(view, anchor, theme),
-            (CardRender::Preview, None) => Err(SurfaceFailureReason::WindowUnavailable(
-                "the taskbar label is hidden".to_string(),
-            )),
-            (CardRender::ShowAboveLabel, anchor) => card.show(view, anchor, theme),
+            (CardRender::ShowAboveLabel, Some(anchor)) => card.show(view, Some(anchor), theme),
+            (CardRender::Preview | CardRender::ShowAboveLabel, None) => Err(
+                SurfaceFailureReason::WindowUnavailable("the taskbar label is hidden".to_string()),
+            ),
             (CardRender::Show, _) => card.show(view, None, theme),
         };
         if let Err(reason) = opened {
@@ -393,20 +392,11 @@ fn start_writer(targets: &Arc<WriteTargets>) -> Option<OrderedWriter<WriteJob>> 
         .ok()
 }
 
-/// Return whether the click that is handled now has already closed the usage card.
-fn dismissed_by_click(usage_card: &SharedCard) -> bool {
-    usage_card.try_borrow().is_ok_and(|card| {
-        card.as_ref()
-            .is_some_and(|card| card.recently_dismissed(DISMISSING_CLICK))
-    })
-}
-
 /// Everything that the pointer on the taskbar label can act on.
 #[derive(Clone)]
 struct LabelPointer {
     inbox: Inbox,
     card_toggle: Rc<CardToggle>,
-    usage_card: SharedCard,
     /// The window that owns the menu of the tray icon.
     tray: Option<Win32WindowHandle>,
 }
@@ -417,9 +407,7 @@ impl LabelPointer {
         let msg = match event {
             PointerEvent::Rest => self.card_toggle.on_hover_start(),
             PointerEvent::Leave => self.card_toggle.on_hover_end(),
-            PointerEvent::LeftClick => self
-                .card_toggle
-                .on_label_click(dismissed_by_click(&self.usage_card)),
+            PointerEvent::LeftClick => self.card_toggle.on_label_click(),
             PointerEvent::RightClick => {
                 self.open_menu();
                 None
@@ -452,7 +440,11 @@ fn create_tray(
     let usage_card = Rc::clone(usage_card);
     let on_action = move |action| match action {
         TrayAction::LeftClick => {
-            if let Some(msg) = card_toggle.on_click(dismissed_by_click(&usage_card)) {
+            let dismissed_by_click = usage_card.try_borrow().is_ok_and(|card| {
+                card.as_ref()
+                    .is_some_and(|card| card.recently_dismissed(DISMISSING_CLICK))
+            });
+            if let Some(msg) = card_toggle.on_click(dismissed_by_click) {
                 inbox.send(msg);
             }
         }

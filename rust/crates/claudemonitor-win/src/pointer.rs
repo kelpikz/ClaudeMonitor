@@ -9,8 +9,8 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
     TME_HOVER, TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    MA_NOACTIVATE, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_RBUTTONDOWN,
-    WM_RBUTTONUP,
+    MA_NOACTIVATE, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_NCDESTROY,
+    WM_RBUTTONDOWN, WM_RBUTTONUP,
 };
 
 /// Something the pointer did to the window.
@@ -55,18 +55,22 @@ impl PointerTracker {
             WM_MOUSELEAVE => self.end(),
             WM_LBUTTONDOWN | WM_RBUTTONDOWN => self.pressed.set(Some(msg)),
             WM_LBUTTONUP => {
-                if self.pressed.take() == Some(WM_LBUTTONDOWN) {
+                if self.take_press(WM_LBUTTONDOWN) {
                     self.report(PointerEvent::LeftClick);
                 }
             }
             WM_RBUTTONUP => {
-                if self.pressed.take() == Some(WM_RBUTTONDOWN) {
+                if self.take_press(WM_RBUTTONDOWN) {
                     self.set_resting(false);
                     self.report(PointerEvent::RightClick);
                 }
             }
             // A click must not take the focus from the active window.
             WM_MOUSEACTIVATE => return Some(LRESULT(MA_NOACTIVATE as isize)),
+            WM_NCDESTROY => {
+                self.end();
+                return None;
+            }
             _ => return None,
         }
         Some(LRESULT(0))
@@ -77,6 +81,16 @@ impl PointerTracker {
         self.armed.set(false);
         self.pressed.set(None);
         self.set_resting(false);
+    }
+
+    /// Forget the press of `button` and return whether there was one. A press of the other
+    /// button stays.
+    fn take_press(&self, button: u32) -> bool {
+        let pressed = self.pressed.get() == Some(button);
+        if pressed {
+            self.pressed.set(None);
+        }
+        pressed
     }
 
     /// Ask Windows for one hover and one leave message, unless it was asked already.

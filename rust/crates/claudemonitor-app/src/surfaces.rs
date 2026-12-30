@@ -109,10 +109,10 @@ impl CardToggle {
     /// Handle a left click on the taskbar label.
     ///
     /// The hover has mostly opened the card already. Then the click keeps it open. Any other
-    /// open card closes. `recently_dismissed` has the same meaning as for `on_click`.
-    pub fn on_label_click(&self, recently_dismissed: bool) -> Option<Msg> {
+    /// open card closes. A press on the label does not move the focus, so it does not dismiss
+    /// the card as a press on the tray icon does.
+    pub fn on_label_click(&self) -> Option<Msg> {
         match self.phase.get() {
-            CardPhase::Closed if recently_dismissed => None,
             CardPhase::Closed
             | CardPhase::Opening(CardOpener::Hover)
             | CardPhase::Open(CardOpener::Hover) => {
@@ -147,10 +147,15 @@ impl CardToggle {
     }
 
     /// Decide what a new drawing does. A first drawing counts as shown from now on.
-    pub fn on_render(&self) -> CardRender {
+    ///
+    /// The messages of several clicks and hovers can wait together. An older one then uses
+    /// the newest phase, and a close between them hides the card again. So an open card that
+    /// is not `card_visible` is shown once more.
+    pub fn on_render(&self, card_visible: bool) -> CardRender {
         match self.phase.get() {
             CardPhase::Closed => CardRender::Skip,
-            CardPhase::Opening(opener) => {
+            CardPhase::Open(_) if card_visible => CardRender::Update,
+            CardPhase::Opening(opener) | CardPhase::Open(opener) => {
                 self.phase.set(CardPhase::Open(opener));
                 match opener {
                     CardOpener::TrayClick => CardRender::Show,
@@ -158,7 +163,6 @@ impl CardToggle {
                     CardOpener::Hover => CardRender::Preview,
                 }
             }
-            CardPhase::Open(_) => CardRender::Update,
         }
     }
 
