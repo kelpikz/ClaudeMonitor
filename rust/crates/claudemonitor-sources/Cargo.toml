@@ -15,7 +15,6 @@ thiserror.workspace = true
 toml.workspace = true
 toml_edit = "0.22"
 tracing.workspace = true
-ureq.workspace = true
 windows.workspace = true
 
 [dev-dependencies]

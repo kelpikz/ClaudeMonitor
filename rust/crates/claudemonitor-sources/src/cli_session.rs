@@ -59,8 +59,6 @@ pub enum SessionError {
     },
     #[error("CLI emitted too many consecutive non-JSON lines on stdout")]
     TooManyStrayLines,
-    #[error("CLI protocol error: {0}")]
-    InvalidProtocol(String),
 }
 
 /// Read lines from `events` until `deadline`, returning the first JSON value matching `predicate`.

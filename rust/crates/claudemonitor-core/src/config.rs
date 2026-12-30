@@ -231,14 +231,6 @@ impl Config {
         }
     }
 
-    /// Return a mutable reference to the provider section for `provider`.
-    pub fn provider_mut(&mut self, provider: ProviderId) -> &mut ProviderConfig {
-        match provider {
-            ProviderId::Claude => &mut self.claude,
-            ProviderId::Codex => &mut self.codex,
-        }
-    }
-
     /// Parse a TOML document leniently, falling back per section (per field for alerts and
     /// providers) on invalid values and honoring legacy `[session_refresh]` defaults.
     pub fn from_toml_lenient(input: &str) -> Self {
@@ -292,11 +284,6 @@ impl Config {
             .retain(|&t| (1..=99).contains(&t));
         self.alerts.low_thresholds.sort_by(|a, b| b.cmp(a));
         self.alerts.low_thresholds.dedup();
-    }
-
-    /// Serialize this configuration to TOML.
-    pub fn to_toml_string(&self) -> Result<String, toml::ser::Error> {
-        toml::to_string_pretty(self)
     }
 }
 

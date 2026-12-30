@@ -74,14 +74,6 @@ pub fn default_managed_mcp_paths() -> Vec<PathBuf> {
     }
 }
 
-/// Return the primary administrator `managed-mcp.json` path for the current OS.
-pub fn default_managed_mcp_path() -> PathBuf {
-    default_managed_mcp_paths()
-        .into_iter()
-        .next()
-        .unwrap_or_default()
-}
-
 /// Return true when an administrator `managed-mcp.json` exists at `path`.
 ///
 /// Claude Code forbids `--strict-mcp-config` when `managed-mcp.json` is present.
@@ -401,9 +393,7 @@ pub fn classify_claude_error(detail: &str) -> FetchError {
 fn classify_session_error(err: &SessionError) -> FetchError {
     match err {
         SessionError::Timeout => FetchError::Timeout,
-        SessionError::TooManyStrayLines | SessionError::InvalidProtocol(_) => {
-            FetchError::BadResponse
-        }
+        SessionError::TooManyStrayLines => FetchError::BadResponse,
         SessionError::ProcessExited { stderr_tail, .. } => {
             if stderr_tail.is_empty() {
                 FetchError::Unknown

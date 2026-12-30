@@ -4,6 +4,9 @@ Composes the committed Terracotta Gauge application icon
 (``rust/assets/app_icon_source.png``) with the ClaudeMonitor wordmark,
 Claude & Codex tagline, and feature pills at 2x resolution, then downscales
 with Lanczos resampling to 1200x520 for crisp anti-aliasing.
+
+Requires Windows (uses Segoe UI from ``C:\\Windows\\Fonts``) and Pillow:
+    uv run --no-project --with pillow python tools/generate_hero_banner.py
 """
 from __future__ import annotations
 

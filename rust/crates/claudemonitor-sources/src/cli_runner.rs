@@ -600,17 +600,6 @@ impl CliRunner {
     ) -> CliProcessOutput {
         self.with_provider_lock(provider, || run_cli_process(program, args, timeout))
     }
-
-    /// Try to run a CLI process exclusively for `provider` without waiting on an active run.
-    pub fn try_run_exclusive(
-        &self,
-        provider: ProviderId,
-        program: &str,
-        args: &[String],
-        timeout: Duration,
-    ) -> Option<CliProcessOutput> {
-        self.try_with_provider_lock(provider, || run_cli_process(program, args, timeout))
-    }
 }
 
 #[cfg(test)]
