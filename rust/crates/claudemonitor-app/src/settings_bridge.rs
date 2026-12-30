@@ -62,6 +62,7 @@ pub struct SettingsForm {
     pub red_below: i32,
     pub claude: ProviderForm,
     pub codex: ProviderForm,
+    pub gemini: ProviderForm,
     pub low_thresholds_text: String,
     pub reset_alerts: bool,
     pub quiet_hours_enabled: bool,
@@ -80,6 +81,7 @@ impl SettingsForm {
             red_below: (config.thresholds.red_below.round() as i32).clamp(1, 99),
             claude: ProviderForm::from_config(&config.claude),
             codex: ProviderForm::from_config(&config.codex),
+            gemini: ProviderForm::from_config(&config.gemini),
             low_thresholds_text: format_low_thresholds(&config.alerts.low_thresholds),
             reset_alerts: config.alerts.reset_alerts,
             quiet_hours_enabled: config.alerts.quiet_hours_enabled,
@@ -94,6 +96,7 @@ impl SettingsForm {
         match provider {
             ProviderId::Claude => &self.claude,
             ProviderId::Codex => &self.codex,
+            ProviderId::Gemini => &self.gemini,
         }
     }
 
@@ -102,6 +105,7 @@ impl SettingsForm {
         match provider {
             ProviderId::Claude => &mut self.claude,
             ProviderId::Codex => &mut self.codex,
+            ProviderId::Gemini => &mut self.gemini,
         }
     }
 }
@@ -134,6 +138,9 @@ impl SettingsError {
             }
             SettingsError::ProviderCooldown(ProviderId::Codex) => {
                 "Codex cooldown must be between 60 and 86400 seconds."
+            }
+            SettingsError::ProviderCooldown(ProviderId::Gemini) => {
+                "Gemini cooldown must be between 60 and 86400 seconds."
             }
             SettingsError::LowThresholds => {
                 "Low-limit levels must be comma-separated integers between 1 and 99."
@@ -229,11 +236,10 @@ impl PendingSettings {
             errors.push(SettingsError::ThresholdsOrder);
         }
 
-        if !(60..=86_400).contains(&self.draft.claude.cooldown_seconds) {
-            errors.push(SettingsError::ProviderCooldown(ProviderId::Claude));
-        }
-        if !(60..=86_400).contains(&self.draft.codex.cooldown_seconds) {
-            errors.push(SettingsError::ProviderCooldown(ProviderId::Codex));
+        for provider in ProviderId::ALL {
+            if !(60..=86_400).contains(&self.draft.provider(provider).cooldown_seconds) {
+                errors.push(SettingsError::ProviderCooldown(provider));
+            }
         }
 
         let parsed_levels = match parse_low_thresholds(&self.draft.low_thresholds_text) {
@@ -261,6 +267,7 @@ impl PendingSettings {
         next.thresholds.red_below = f64::from(self.draft.red_below);
         next.claude = self.draft.claude.to_config();
         next.codex = self.draft.codex.to_config();
+        next.gemini = self.draft.gemini.to_config();
         next.alerts.low_thresholds = parsed_levels;
         next.alerts.reset_alerts = self.draft.reset_alerts;
         next.alerts.quiet_hours_enabled = self.draft.quiet_hours_enabled;
@@ -334,18 +341,19 @@ pub fn taskbar_status_text(state: &AppState) -> String {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ProjectFilter {
     All,
-    Claude,
-    Codex,
+    Only(ProviderId),
 }
 
 impl ProjectFilter {
-    /// Convert a Slint ComboBox index (`0 = All`, `1 = Claude`, `2 = Codex`) into a [`ProjectFilter`].
+    /// Convert a Slint ComboBox index into a [`ProjectFilter`]. Index 0 is "All"; the providers
+    /// follow in the order of [`ProviderId::ALL`].
     pub fn from_index(index: i32) -> Self {
-        match index {
-            1 => ProjectFilter::Claude,
-            2 => ProjectFilter::Codex,
-            _ => ProjectFilter::All,
-        }
+        usize::try_from(index - 1)
+            .ok()
+            .and_then(|position| ProviderId::ALL.get(position))
+            .map_or(ProjectFilter::All, |&provider| {
+                ProjectFilter::Only(provider)
+            })
     }
 }
 
@@ -366,8 +374,7 @@ pub fn project_rows(report: &LocalUsageReport, filter: ProjectFilter) -> Vec<Pro
         .iter()
         .filter(|row| match filter {
             ProjectFilter::All => true,
-            ProjectFilter::Claude => row.provider == ProviderId::Claude,
-            ProjectFilter::Codex => row.provider == ProviderId::Codex,
+            ProjectFilter::Only(provider) => row.provider == provider,
         })
         .map(|row| ProjectTableRow {
             project: row.project_name.clone(),
@@ -420,12 +427,20 @@ pub fn bitmap_to_slint_image(bitmap: &RgbaBitmap) -> Image {
     Image::from_rgba8(buffer)
 }
 
-/// Map a Slint provider index (`0 = Claude`, `1 = Codex`) to [`ProviderId`].
+/// Map a Slint provider index (the order of [`ProviderId::ALL`]) to [`ProviderId`].
 pub fn provider_from_index(index: i32) -> ProviderId {
-    match index {
-        1 => ProviderId::Codex,
-        _ => ProviderId::Claude,
-    }
+    usize::try_from(index)
+        .ok()
+        .and_then(|position| ProviderId::ALL.get(position).copied())
+        .unwrap_or(ProviderId::Claude)
+}
+
+/// Map a [`ProviderId`] to its Slint provider index.
+pub fn provider_to_index(provider: ProviderId) -> i32 {
+    ProviderId::ALL
+        .iter()
+        .position(|&listed| listed == provider)
+        .unwrap_or(0) as i32
 }
 
 /// Map an [`EffortLevel`] to its index in the Settings ComboBox.
@@ -434,6 +449,14 @@ pub fn effort_to_index(effort: EffortLevel) -> i32 {
         .iter()
         .position(|&e| e == effort)
         .unwrap_or(0) as i32
+}
+
+/// Name the default effort choice: Gemini runs leave the effort to the model, the others use low.
+pub fn default_effort_text(provider: ProviderId) -> &'static str {
+    match provider {
+        ProviderId::Claude | ProviderId::Codex => "Default (low)",
+        ProviderId::Gemini => "Default (model's own)",
+    }
 }
 
 /// Map a Slint ComboBox index to an [`EffortLevel`].
@@ -475,11 +498,7 @@ pub fn apply_form_to_window(
     window.set_red_below(draft.red_below);
 
     let p = draft.provider(selected_provider);
-    window.set_selected_provider_index(if selected_provider == ProviderId::Codex {
-        1
-    } else {
-        0
-    });
+    window.set_selected_provider_index(provider_to_index(selected_provider));
     window.set_provider_enabled(p.enabled);
     window.set_provider_renew_token(p.renew_token);
     window.set_provider_wake_session(p.wake_session);
@@ -491,6 +510,7 @@ pub fn apply_form_to_window(
         format!("{default_model} (CLI default)")
     };
     window.set_provider_model_placeholder(SharedString::from(placeholder));
+    window.set_provider_default_effort_text(default_effort_text(selected_provider).into());
     window.set_provider_effort_index(effort_to_index(p.effort));
 
     window.set_low_thresholds_text(SharedString::from(draft.low_thresholds_text.as_str()));

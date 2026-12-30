@@ -467,6 +467,53 @@ fn two_stacked_rows_fit_short_taskbars() {
     assert_eq!(roomy.1, natural);
 }
 
+/// Return whether any pixel in columns `xs` and rows `ys` is clearly visible.
+fn has_ink(
+    label: &claudemonitor_win::d2d::BgraBitmap,
+    xs: std::ops::Range<u32>,
+    ys: std::ops::Range<u32>,
+) -> bool {
+    ys.into_iter().any(|y| {
+        xs.clone()
+            .any(|x| label.pixels[((y * label.width + x) * 4 + 3) as usize] > 100)
+    })
+}
+
+#[test]
+fn the_third_provider_starts_a_second_column() {
+    let renderer = D2dRenderer::new().expect("init D2D");
+    let label_for = |providers: &[ProviderId]| TaskbarLabelView {
+        segments: providers
+            .iter()
+            .map(|&provider| LabelSegment {
+                provider,
+                text: "64% · 2h 15m".to_string(),
+                is_stale: false,
+                color: IconColor::Green,
+            })
+            .collect(),
+        tooltip: String::new(),
+    };
+    let two = label_for(&ProviderId::ALL[..2]);
+    let three = label_for(&ProviderId::ALL);
+
+    for (dpi, bar) in [(96u32, 48i32), (96, 40), (96, 30), (120, 60), (144, 72)] {
+        let (column, two_high) = measure_taskbar_label(&renderer, &two, dpi, Some(bar)).unwrap();
+        let (w, h) = measure_taskbar_label(&renderer, &three, dpi, Some(bar)).unwrap();
+        assert_eq!((w, h), (2 * column, two_high), "{dpi} DPI, {bar}px bar");
+
+        let label = render_taskbar_label(&renderer, &three, w, h, dpi, ThemeMode::Dark).unwrap();
+        let middle = h / 2;
+        assert!(has_ink(&label, 0..column, 0..middle), "first row");
+        assert!(has_ink(&label, 0..column, middle..h), "second row");
+        assert!(has_ink(&label, column..w, 0..middle), "second column");
+        assert!(
+            !has_ink(&label, column..w, middle + 1..h),
+            "the place below the third provider stays empty"
+        );
+    }
+}
+
 #[test]
 fn hicon_from_bgra_blends_without_double_premultiplication_on_black_and_white() {
     use claudemonitor_win::d2d::BgraBitmap;

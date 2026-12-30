@@ -12,6 +12,8 @@ use std::time::{Duration, Instant};
 
 use claudemonitor_core::models::ProviderId;
 
+use crate::cli_session::{EnvChange, apply_env_changes};
+
 /// Quiet empty folder name under `%TEMP%` so CLIs do not load repo `CLAUDE.md`/`AGENTS.md`.
 pub const QUIET_NUDGE_DIR_NAME: &str = "claudemonitor-nudge";
 
@@ -459,7 +461,18 @@ fn build_command(program: &str, args: &[String]) -> Command {
 ///
 /// `program` can be a bare name: see [`resolve_executable`].
 pub fn run_cli_process(program: &str, args: &[String], timeout: Duration) -> CliProcessOutput {
-    let command = build_command(program, args);
+    run_cli_process_with_env(program, args, &[], timeout)
+}
+
+/// [`run_cli_process`] with changes to the environment of the CLI.
+pub fn run_cli_process_with_env(
+    program: &str,
+    args: &[String],
+    env_changes: &[EnvChange],
+    timeout: Duration,
+) -> CliProcessOutput {
+    let mut command = build_command(program, args);
+    apply_env_changes(&mut command, env_changes);
     #[cfg(windows)]
     return run_command(command, timeout, JobObjectGuard::create_kill_on_close());
     #[cfg(not(windows))]

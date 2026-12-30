@@ -5,11 +5,13 @@
 pub mod allowance;
 pub mod cli_command;
 pub mod config;
+pub mod gemini_log;
 pub mod models;
 pub mod notifications;
 pub mod nudge;
 pub mod placement;
 pub mod projects;
+pub mod protobuf;
 pub mod scheduler;
 pub mod session_logs;
 pub mod session_pricing;

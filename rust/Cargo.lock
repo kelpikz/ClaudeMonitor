@@ -602,6 +602,7 @@ dependencies = [
  "claudemonitor-sources",
  "claudemonitor-win",
  "png",
+ "rusqlite",
  "serde_json",
  "slint",
  "slint-build",

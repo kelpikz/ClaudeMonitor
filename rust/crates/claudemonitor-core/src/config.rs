@@ -48,6 +48,15 @@ wake_session = true
 cooldown_seconds = 900
 model = ""
 effort = "low"
+
+[gemini]
+# Gemini runs through the Antigravity CLI (agy). A wake message uses some of your allowance.
+enabled = false
+renew_token = true
+wake_session = false
+cooldown_seconds = 900
+model = ""
+effort = ""
 "#;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -191,6 +200,20 @@ impl ProviderConfig {
             effort: EffortLevel::Low,
         }
     }
+
+    /// Default configuration for Gemini (disabled by default).
+    ///
+    /// `agy` has no lean mode, so an automatic wake is off until the user asks for it.
+    pub fn gemini_default() -> Self {
+        Self {
+            enabled: false,
+            renew_token: true,
+            wake_session: false,
+            cooldown_seconds: 900,
+            model: String::new(),
+            effort: EffortLevel::Default,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -207,6 +230,8 @@ pub struct Config {
     pub claude: ProviderConfig,
     #[serde(default = "ProviderConfig::codex_default")]
     pub codex: ProviderConfig,
+    #[serde(default = "ProviderConfig::gemini_default")]
+    pub gemini: ProviderConfig,
 }
 
 impl Default for Config {
@@ -218,6 +243,7 @@ impl Default for Config {
             taskbar: TaskbarConfig::default(),
             claude: ProviderConfig::claude_default(),
             codex: ProviderConfig::codex_default(),
+            gemini: ProviderConfig::gemini_default(),
         }
     }
 }
@@ -228,6 +254,7 @@ impl Config {
         match provider {
             ProviderId::Claude => &self.claude,
             ProviderId::Codex => &self.codex,
+            ProviderId::Gemini => &self.gemini,
         }
     }
 
@@ -259,6 +286,9 @@ impl Config {
             legacy_refresh,
             ProviderConfig::codex_default(),
         );
+        // The legacy switch is older than Gemini, so it never applies to it.
+        let gemini =
+            parse_provider_section(table, "gemini", None, ProviderConfig::gemini_default());
 
         let mut cfg = Self {
             polling,
@@ -267,6 +297,7 @@ impl Config {
             taskbar,
             claude,
             codex,
+            gemini,
         };
         cfg.sanitize();
         cfg
@@ -279,6 +310,7 @@ impl Config {
         self.thresholds.red_below = self.thresholds.red_below.clamp(1.0, 99.0);
         self.claude.cooldown_seconds = self.claude.cooldown_seconds.clamp(60, 86_400);
         self.codex.cooldown_seconds = self.codex.cooldown_seconds.clamp(60, 86_400);
+        self.gemini.cooldown_seconds = self.gemini.cooldown_seconds.clamp(60, 86_400);
         self.alerts
             .low_thresholds
             .retain(|&t| (1..=99).contains(&t));

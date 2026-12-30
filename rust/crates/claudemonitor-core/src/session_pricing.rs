@@ -1,8 +1,10 @@
 //! Offline, versioned API list-price estimates for local CLI usage records.
 //!
-//! Embedded API list-price snapshot date: 2026-10-25.
+//! Embedded API list-price snapshot date: 2026-10-25 (Gemini: 2026-12-30).
 
-use crate::models::UsageRecord;
+use chrono::{DateTime, NaiveDate, Utc};
+
+use crate::models::{ProviderId, UsageRecord};
 
 /// Disjoint token cost breakdown and cache-read savings in US dollars.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -96,8 +98,11 @@ pub fn price_usage_with_details(
     cache_write_long: u64,
     tier: &str,
 ) -> Option<UsageCost> {
-    let model = normalize_model(&record.model);
-    let rates = lookup_rates(&model)?;
+    let mut model = normalize_model(&record.model);
+    if record.provider == ProviderId::Gemini {
+        model = antigravity_rate_model(&model);
+    }
+    let rates = lookup_rates(&model, record.timestamp)?;
 
     let tier = tier.trim().to_ascii_lowercase();
     let tier_multiplier = match tier.as_str() {
@@ -150,7 +155,63 @@ pub fn price_usage_with_details(
     })
 }
 
-fn lookup_rates(model: &str) -> Option<ModelRates> {
+/// Map an Antigravity model name to the public model whose price it uses.
+///
+/// Antigravity adds effort and routing words to the name, such as `-tiered-high`.
+pub fn antigravity_rate_model(model: &str) -> String {
+    const NAME_ENDINGS: [&str; 12] = [
+        "-extra-low",
+        "-low",
+        "-medium",
+        "-high",
+        "-tiered",
+        "-control",
+        "-thinking",
+        "-agent",
+        "-orchestrator",
+        "-trial",
+        "-n",
+        "-r",
+    ];
+    let mut name = model;
+    loop {
+        if let Some(public_name) = antigravity_alias(name) {
+            return public_name.to_string();
+        }
+        let shorter = NAME_ENDINGS
+            .iter()
+            .find_map(|ending| name.strip_suffix(ending))
+            .or_else(|| {
+                name.strip_suffix("-b")
+                    .or_else(|| name.strip_suffix("-h"))
+                    .filter(|_| name.starts_with("gemini-"))
+            });
+        match shorter {
+            Some(rest) => name = rest,
+            None => return name.to_string(),
+        }
+    }
+}
+
+/// Internal Antigravity names that do not contain the name of their public model.
+fn antigravity_alias(name: &str) -> Option<&'static str> {
+    Some(match name {
+        "gemini-3-flash" => "gemini-3-flash-preview",
+        "gemini-3-flash-a" | "gemini-3-flash-b" => "gemini-3.5-flash",
+        _ if name.starts_with("gemini-3-flash-agent") => "gemini-3.5-flash",
+        "gemini-3.7-flash-safety-le" => "gemini-3.7-flash",
+        "gemini-pro-orchestrator" => "gemini-4-carbon",
+        "gemini-pro-orchestrator-neon" => "gemini-4-neon",
+        "gemini-pro-orchestrator-argon" | "gemini-pro-orchestrator-g1-pro" => "gemini-4-argon",
+        _ => return None,
+    })
+}
+
+fn lookup_rates(model: &str, used_at: DateTime<Utc>) -> Option<ModelRates> {
+    if let Some(rates) = gemini_rates(model, used_at) {
+        return Some(rates);
+    }
+
     if let Some((input, output, read)) = claude_base_rates(model) {
         let (long_threshold, long_in, long_out) = match model {
             "claude-haiku-5-5" => (Some(100_000), 5.0, 5.0),
@@ -220,6 +281,60 @@ fn claude_base_rates(model: &str) -> Option<(f64, f64, f64)> {
         "claude-mythos-5-1" | "claude-fable-5-1" => (10.0, 50.0, 0.25),
         _ => return None,
     })
+}
+
+/// Gemini rates on the date of the request.
+fn gemini_rates(model: &str, used_at: DateTime<Utc>) -> Option<ModelRates> {
+    let (input, output, read) = gemini_base_rates(model, used_at)?;
+    // Google bills cache writes only for Gemini 4, and only from 12 January 2027.
+    let bills_cache_writes = (model.starts_with("gemini-4-") || model == "gemini-helium")
+        && is_on_or_after(used_at, 2027, 1, 12);
+    let write = if bills_cache_writes {
+        input * 1.25
+    } else {
+        input
+    };
+    let has_long_rates = matches!(
+        model,
+        "gemini-2.5-pro" | "gemini-3.1-pro" | "gemini-3.1-pro-preview"
+    );
+    Some(ModelRates {
+        input,
+        output,
+        read,
+        write,
+        long_write: write,
+        long_threshold: has_long_rates.then_some(200_000),
+        long_input_multiplier: 2.0,
+        long_output_multiplier: 1.5,
+    })
+}
+
+fn gemini_base_rates(model: &str, used_at: DateTime<Utc>) -> Option<(f64, f64, f64)> {
+    Some(match model {
+        "gemini-2.5-pro" => (1.25, 10.0, 0.125),
+        "gemini-2.5-flash" => (0.3, 2.5, 0.03),
+        "gemini-2.5-flash-lite" => (0.1, 0.4, 0.01),
+        "gemini-3-flash-preview" => (0.5, 3.0, 0.05),
+        "gemini-3.1-pro" | "gemini-3.1-pro-preview" => (2.0, 12.0, 0.2),
+        "gemini-3.1-flash-lite" => (0.25, 1.5, 0.025),
+        "gemini-3.5-flash" => (1.5, 9.0, 0.15),
+        "gemini-3.5-flash-lite" => (0.3, 2.5, 0.03),
+        // The launch offer for these two models ends on 31 December 2026.
+        "gemini-3.6-flash" | "gemini-3.8-flash" if is_on_or_after(used_at, 2027, 1, 1) => {
+            (1.5, 7.5, 0.15)
+        }
+        "gemini-3.6-flash" | "gemini-3.7-flash" | "gemini-3.8-flash" => (0.75, 3.75, 0.075),
+        "gemini-4-argon" | "gemini-4-carbon" => (4.0, 20.0, 0.2),
+        "gemini-4-hydrogen" | "gemini-helium" => (1.5, 7.5, 0.075),
+        "gemini-4-neon" => (3.0, 15.0, 0.15),
+        _ => return None,
+    })
+}
+
+/// Return true if `time` is on or after the given UTC date.
+fn is_on_or_after(time: DateTime<Utc>, year: i32, month: u32, day: u32) -> bool {
+    NaiveDate::from_ymd_opt(year, month, day).is_some_and(|date| time.date_naive() >= date)
 }
 
 fn openai_base_rates(model: &str) -> Option<(f64, f64, f64)> {

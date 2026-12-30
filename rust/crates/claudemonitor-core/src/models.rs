@@ -11,17 +11,19 @@ use crate::time::{ObservedAt, ResetsAt};
 pub enum ProviderId {
     Claude,
     Codex,
+    Gemini,
 }
 
 impl ProviderId {
     /// Every supported provider in canonical display order.
-    pub const ALL: [ProviderId; 2] = [ProviderId::Claude, ProviderId::Codex];
+    pub const ALL: [ProviderId; 3] = [ProviderId::Claude, ProviderId::Codex, ProviderId::Gemini];
 
     /// Config and storage key for this provider.
     pub const fn key(self) -> &'static str {
         match self {
             ProviderId::Claude => "claude",
             ProviderId::Codex => "codex",
+            ProviderId::Gemini => "gemini",
         }
     }
 
@@ -30,6 +32,7 @@ impl ProviderId {
         match self {
             ProviderId::Claude => "Claude",
             ProviderId::Codex => "Codex",
+            ProviderId::Gemini => "Gemini",
         }
     }
 
@@ -38,6 +41,8 @@ impl ProviderId {
         match self {
             ProviderId::Claude => "https://claude.ai/settings/usage",
             ProviderId::Codex => "https://chatgpt.com/codex/settings/usage",
+            // Google has no usage page for this plan; this page explains its limits.
+            ProviderId::Gemini => "https://antigravity.google/docs/plans",
         }
     }
 
@@ -46,6 +51,7 @@ impl ProviderId {
         match self {
             ProviderId::Claude => "claude",
             ProviderId::Codex => "codex",
+            ProviderId::Gemini => "agy",
         }
     }
 
@@ -54,6 +60,7 @@ impl ProviderId {
         match self {
             ProviderId::Claude => (0xdb, 0x82, 0x59),
             ProviderId::Codex => (0x8d, 0x9b, 0xd4),
+            ProviderId::Gemini => (0x42, 0x85, 0xf4),
         }
     }
 
@@ -62,12 +69,13 @@ impl ProviderId {
         match key {
             "claude" => Some(ProviderId::Claude),
             "codex" => Some(ProviderId::Codex),
+            "gemini" => Some(ProviderId::Gemini),
             _ => None,
         }
     }
 }
 
-/// Reasoning effort choices accepted by both CLIs.
+/// Reasoning effort choices accepted by the CLIs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
 #[serde(rename_all = "lowercase")]
 pub enum EffortLevel {

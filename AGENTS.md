@@ -27,6 +27,8 @@ rust/
       placement.rs        — pure taskbar sibling-avoidance slot placement (proptest-verified zero overlap)
       allowance.rs        — allowance history projection (reset jitter, overdue gaps, extrema thinning)
       session_logs.rs     — Claude & Codex local JSONL log parsers + deduplication/reconciliation
+      protobuf.rs         — small read-only protobuf wire-format reader for Antigravity blobs
+      gemini_log.rs       — Antigravity conversation rows → session records (tokens, model, project)
       session_pricing.rs  — offline API pricing tables + cache savings
       projects.rs         — 30-day provider summaries and per-project token/cost aggregation
       cli_command.rs      — lean PowerShell 5.1-safe CLI argv builders + JSON/JSONL reply parsers
@@ -36,6 +38,7 @@ rust/
       source.rs           — ReadingSource trait + ProviderRegistry
       cli_session.rs      — NDJSON stdio subprocess harness with Windows Job Object tree cleanup
       claude.rs           — ClaudeCliSource (`claude` stream-json control protocol)
+      gemini.rs           — GeminiCliSource (`agy usage`, Antigravity CLI) + default model reader
       codex.rs            — CodexCliSource (`codex app-server` JSON-RPC 2.0) + config.toml default model/MCP reader
       cli_runner.rs       — shared per-provider mutex + quiet %TEMP% working dir + Job Object + taskkill fallback
       allowance_store.rs  — WAL SQLite allowance-history.sqlite3 (8-day retention, Python v1 migration)
@@ -43,13 +46,13 @@ rust/
       config_store.rs     — atomic toml_edit config persistence (preserves comments/unknown keys, backs up corrupt TOML)
       build.rs            — links Windows's built-in `winsqlite3.dll` (via libsqlite3-sys `in_gecko`)
     claudemonitor-win/    — Windows Direct2D/DirectWrite + Win32 surfaces:
-      d2d.rs              — Direct2D/DirectWrite renderer, procedural 11-ray Claude starburst, Codex mask, UpdateLayeredWindow
+      d2d.rs              — Direct2D/DirectWrite renderer, procedural 11-ray Claude starburst and Gemini spark, Codex mask, UpdateLayeredWindow
       dpi.rs              — PerMonitorV2 DPI awareness, per-point monitor DPI/work area, light/dark theme detection
       platform.rs         — single-instance mutex, AppUserModelID, HKCU Run autostart, clipboard, Explorer launch
       bridge.rs           — Win32 HWND message bridge + panic-isolated callbacks
       tray_icon_art.rs    — rounded status tile with `% left` badge + straight-alpha OwnedHicon
       tray.rs             — native Shell_NotifyIconW tray icon (TaskbarCreated recovery, menu, balloon alerts)
-      label_art.rs        — per-pixel alpha stacked taskbar label renderer
+      label_art.rs        — per-pixel alpha taskbar label renderer (at most two providers per column)
       taskbar.rs          — Shell_TrayWnd child taskbar label with Explorer-restart recovery & failure isolation
       card_art.rs         — Fluent Direct2D usage card renderer (bars, limiting mark, burn-rate forecast)
       usage_card.rs       — auto-dismissing left-click usage card flyout anchored to the clicked monitor
@@ -91,7 +94,7 @@ Use `rust\cargo-msvc.cmd` in shells that do not have VS Build Tools on `PATH`.
 | `rust\cargo-msvc.cmd clippy --workspace --all-targets --manifest-path rust/Cargo.toml -- -D warnings` | Lint all crates and tests with warnings denied |
 | `cargo fmt --all --manifest-path rust/Cargo.toml` | Format the Rust workspace |
 | `rust\cargo-msvc.cmd build --release --manifest-path rust/Cargo.toml -p claudemonitor-app` | Build `rust/target/release/ClaudeMonitor.exe` |
-| `rust\target\release\ClaudeMonitor.exe poll` | Fetch both providers once via CLI protocols, print JSON, exit |
+| `rust\target\release\ClaudeMonitor.exe poll` | Fetch all providers once via their CLIs, print JSON, exit |
 
 ## Development process
 
@@ -137,15 +140,17 @@ Get-Process ClaudeMonitor -ErrorAction SilentlyContinue
 - `claudemonitor-win` renders the tray icon, per-pixel alpha taskbar label, left-click usage card, and Slint usage chart offscreen with Direct2D/DirectWrite (`windows` crate). Each surface fails independently (`SurfaceId`, `SurfaceFailureReason`) without taking down the tray icon.
 - `claudemonitor-sources` persists config (`%APPDATA%\claudemonitor\config.toml`), allowance history (`allowance-history.sqlite3`), and local session cache (`session-usage-rust.sqlite3`) via Windows's built-in `winsqlite3.dll` (`libsqlite3-sys` `in_gecko`). Keep SQL compatible with Windows 10's SQLite (no `RETURNING`, `STRICT`, etc.).
 
-### Two providers & CLI usage fetching
+### Three providers & CLI usage fetching
 
-Claude and Codex flow through the same `ReadingSource` trait, `PollScheduler`, `NudgeStateMachine`, `FetchError` wording table (`wording.rs`), and surface views:
+Claude, Codex, and Gemini flow through the same `ReadingSource` trait, `PollScheduler`, `NudgeStateMachine`, `FetchError` wording table (`wording.rs`), and surface views:
 
 - **Usage probes use CLI stdio protocols** (`cli_session.rs`): `ClaudeCliSource` speaks Claude Code's `stream-json` control protocol (`initialize` → auth check → `get_usage` with `skip_behaviors: true`), and `CodexCliSource` speaks `codex app-server` JSON-RPC 2.0 (`initialize` → `account/read` → `config/read` → `account/rateLimits/read`).
+- **Gemini runs through the Antigravity CLI** (`gemini.rs`): `GeminiCliSource` runs `agy usage` once per poll and reads its JSON. Only the Gemini limit pool is shown; the Claude/GPT (`3p-*`) pool is left out.
+- **Gemini local usage** comes from Antigravity's SQLite conversation databases (`session_store.rs` → `gemini_log.rs`), including those that T3 Code makes. Open them read-only; they are live WAL databases.
 - **One mutex per provider**: `ProviderRegistry` and `LiveEffectExecutor` share one `Arc<CliRunner>` so usage probes and automatic/manual CLI nudges never run concurrently for the same provider (concurrent Codex runs can race refresh-token rotation and sign the user out).
 - **Process-tree cleanup**: Every CLI child is spawned with `CREATE_NO_WINDOW | CREATE_SUSPENDED`, assigned to a Windows Job Object before resuming, and falls back to `taskkill /T /F` so `.cmd` shims cannot leave orphan grandchildren holding pipes.
 - **Single-instance mutex**: `ClaudeMonitor.SingleInstance` matches the retired v0.1 Python app so two versions never run side-by-side.
-- **Codex is off by default** (`[codex] enabled = false` in `DEFAULT_TOML`), so users without Codex keep a green icon until they enable it in **Settings…** → **Providers**.
+- **Codex and Gemini are off by default** (`enabled = false` in `DEFAULT_TOML`), so users without them keep a green icon until they enable them in **Settings…** → **Providers**.
 
 ### A lean nudge
 
@@ -153,6 +158,7 @@ A nudge only needs one authenticated request, so `cli_command.rs` strips tools, 
 
 - **Never `claude --bare`.** It skips OAuth credentials, so it can neither renew a token nor start a subscription window. `--setting-sources=` drops `CLAUDE.md` while keeping OAuth working.
 - **The copied command must be the run command.** No empty arguments (`--tools=`, not `--tools ""`) and no double quotes inside Codex `-c` values (PowerShell 5.1 drops empty args and strips quotes).
+- **Gemini has no lean mode.** `agy --print` has no switch for its system prompt, so `wake_session` is off by default. Send `--effort` only when the user chose one.
 - **Codex features go off with `-c features.<name>=false`**, never `--disable <name>` (unknown `--disable` names fail on Codex updates).
 - **Codex MCP servers go off one by one** by reading `[mcp_servers]` from `$CODEX_HOME/config.toml` (`mcp_servers={}` does not disable them).
 
@@ -163,7 +169,7 @@ A nudge only needs one authenticated request, so `cli_command.rs` strips tools, 
 - **Executable resources (`build.rs`)**: `claudemonitor-app` builds `ClaudeMonitor.exe` with `claudemonitor.manifest` (Windows 8–11 `supportedOS` + `PerMonitorV2`), `rust/assets/ClaudeMonitor.ico`, and `VS_VERSION_INFO` compiled via Windows SDK `rc.exe`. `SettingsWindow` embeds `rust/assets/app_icon.png` via `app_icon.rs`.
 - **Static CRT linking (`+crt-static`)**: `rust/cargo-msvc.cmd` and `rust/.cargo/config.toml` enable `-C target-feature=+crt-static` on `x86_64-pc-windows-msvc` so `ClaudeMonitor.exe` never depends on `VCRUNTIME140.dll`.
 - **Keep `panic = "unwind"` in `[profile.release]`**: `workers.rs`, `writer.rs`, and `bridge.rs` rely on `catch_unwind` to isolate surface and background worker panics without killing the tray app.
-- **Adding a third provider**: add a variant to `ProviderId` in `claudemonitor-core/src/models.rs` (exhaustive matches force wording, config, CLI command, glyph, and UI wiring) and register a `ReadingSource` in `claudemonitor-sources`.
+- **Adding another provider**: add a variant to `ProviderId` in `claudemonitor-core/src/models.rs` (exhaustive matches force wording, config, CLI command, glyph, and UI wiring) and register a `ReadingSource` in `claudemonitor-sources`.
 
 ## Bookkeeping
 

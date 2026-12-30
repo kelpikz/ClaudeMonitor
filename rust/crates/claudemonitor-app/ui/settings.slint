@@ -52,7 +52,7 @@ export component SettingsWindow inherits Window {
     in-out property <int> red-below: 20;
 
     // Tab 1: Providers
-    in-out property <int> selected-provider-index: 0; // 0 = Claude, 1 = Codex
+    in-out property <int> selected-provider-index: 0; // 0 = Claude, 1 = Codex, 2 = Gemini
     in-out property <bool> provider-enabled: true;
     in-out property <bool> provider-renew-token: true;
     in-out property <bool> provider-wake-session: true;
@@ -60,6 +60,7 @@ export component SettingsWindow inherits Window {
     in-out property <string> provider-model: "";
     in property <string> provider-model-placeholder: "Claude CLI default";
     in-out property <int> provider-effort-index: 0;
+    in property <string> provider-default-effort-text: "Default (low)";
     in property <string> manual-run-text: "";
     in property <bool> manual-run-busy: false;
 
@@ -94,7 +95,7 @@ export component SettingsWindow inherits Window {
     in property <string> usage-weekly-footer: "";
 
     // Tab 5: Projects (live filter, NOT buffered by Apply/Cancel)
-    in-out property <int> project-provider-filter-index: 0; // 0 = All, 1 = Claude, 2 = Codex
+    in-out property <int> project-provider-filter-index: 0; // 0 = All, 1 = Claude, 2 = Codex, 3 = Gemini
     in property <[ProjectRowItem]> project-rows: [];
     in property <string> projects-status-text: "";
 
@@ -273,6 +274,15 @@ export component SettingsWindow inherits Window {
                                 root.provider-selected(1);
                             }
                         }
+
+                        Button {
+                            text: "Gemini";
+                            primary: root.selected-provider-index == 2;
+                            clicked => {
+                                root.selected-provider-index = 2;
+                                root.provider-selected(2);
+                            }
+                        }
                     }
 
                     // Right provider details pane
@@ -358,10 +368,16 @@ export component SettingsWindow inherits Window {
                                             width: 150px;
                                         }
                                         ComboBox {
-                                            model: ["Default (low)", "low", "medium", "high", "xhigh", "max"];
+                                            model: [root.provider-default-effort-text, "low", "medium", "high", "xhigh", "max"];
                                             current-index <=> root.provider-effort-index;
                                             selected => { root.form-edited(); }
                                         }
+                                    }
+
+                                    if root.selected-provider-index == 2 : Text {
+                                        text: "Gemini runs through the Antigravity CLI (agy). Each run uses some of your allowance.";
+                                        wrap: word-wrap;
+                                        color: root.muted-text;
                                     }
 
                                     HorizontalBox {
@@ -669,7 +685,7 @@ export component SettingsWindow inherits Window {
                         alignment: start;
                         Text { text: "Provider:"; vertical-alignment: center; }
                         ComboBox {
-                            model: ["All", "Claude", "Codex"];
+                            model: ["All", "Claude", "Codex", "Gemini"];
                             current-index <=> root.project-provider-filter-index;
                             selected => {
                                 root.project-filter-changed(root.project-provider-filter-index);

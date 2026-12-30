@@ -60,7 +60,7 @@ fn reading(
 // =========================================================================
 
 #[test]
-fn fetch_error_policy_table_covers_every_variant_for_both_providers() {
+fn fetch_error_policy_table_covers_every_variant_for_every_provider() {
     for &err in &ALL_FETCH_ERRORS {
         for provider in ProviderId::ALL {
             let normal = error_display(err, provider, "2m", false);
@@ -988,5 +988,10 @@ fn provider_usage_urls_point_to_subscription_usage_pages() {
     assert_eq!(
         ProviderId::Codex.usage_url(),
         "https://chatgpt.com/codex/settings/usage"
+    );
+    // Google has no usage page for this plan; its limits page is the closest one.
+    assert_eq!(
+        ProviderId::Gemini.usage_url(),
+        "https://antigravity.google/docs/plans"
     );
 }

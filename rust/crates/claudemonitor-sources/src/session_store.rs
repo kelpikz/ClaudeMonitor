@@ -1,4 +1,5 @@
-//! SQLite file cache (`session-usage-rust.sqlite3`) and Windows share-delete log scanner.
+//! SQLite file cache (`session-usage-rust.sqlite3`) and scanner for the local logs of every CLI:
+//! JSONL files (Claude, Codex) and conversation databases (Gemini).
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs::{self, File, OpenOptions};
@@ -7,8 +8,10 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use chrono::{DateTime, Utc};
+use claudemonitor_core::gemini_log::{ConversationRows, IndexedBlob, parse_gemini_conversation};
 use claudemonitor_core::models::{ParsedLog, ProviderId, UsageRecord};
-use rusqlite::{Connection, ErrorCode, params};
+use rusqlite::{Connection, ErrorCode, OpenFlags, OptionalExtension, params};
 
 use crate::allowance_store::StoreError;
 use crate::claude::user_home_dir;
@@ -44,6 +47,18 @@ const OVERSIZED_LINE_TEXT: &str = "{oversized log line skipped\n";
 const FILE_SHARE_ALL: u32 = 0x1 | 0x2 | 0x4;
 
 const SQLITE_BUSY_TIMEOUT: Duration = Duration::from_secs(1);
+
+/// Wait for a conversation database that `agy` is writing. The next scan tries again.
+const CONVERSATION_BUSY_TIMEOUT: Duration = Duration::from_millis(100);
+
+/// How to find, stamp, and read the log files of one provider.
+struct LogFileFormat<'a> {
+    extension: &'static str,
+    /// Return the `(mtime_ns, size)` that changes when the log changes.
+    stamp: fn(&Path) -> std::io::Result<(i64, u64)>,
+    /// Read and parse one file. The second argument is its cache key.
+    read: &'a dyn Fn(&Path, &str) -> Result<ParsedLog, StoreError>,
+}
 
 /// Diagnostics and records produced by one local log scan.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -106,6 +121,61 @@ pub fn codex_log_roots_for(codex_home_dir: &Path) -> Vec<PathBuf> {
         codex_home_dir.join("sessions"),
         codex_home_dir.join("archived_sessions"),
     ]
+}
+
+/// Return the folders where Antigravity saves Gemini conversations, honoring
+/// `ANTIGRAVITY_DATA_DIR`.
+pub fn gemini_conversation_roots() -> Vec<PathBuf> {
+    let env_dirs = std::env::var("ANTIGRAVITY_DATA_DIR").ok();
+    gemini_conversation_roots_with(&user_home_dir(), env_dirs.as_deref())
+}
+
+/// Return the conversation folders for an explicit `home` and optional `ANTIGRAVITY_DATA_DIR`
+/// (a comma-separated list).
+///
+/// T3 Code gives each of its Antigravity profiles a data folder of its own.
+pub fn gemini_conversation_roots_with(home: &Path, data_dirs: Option<&str>) -> Vec<PathBuf> {
+    let configured: Vec<PathBuf> = data_dirs
+        .unwrap_or_default()
+        .split(',')
+        .map(str::trim)
+        .filter(|dir| !dir.is_empty())
+        .map(|dir| conversations_folder(expand_tilde(dir, home)))
+        .collect();
+    if !configured.is_empty() {
+        return configured;
+    }
+
+    let gemini = home.join(".gemini");
+    let mut roots: Vec<PathBuf> = [
+        gemini.join("antigravity"),
+        gemini.join("antigravity-cli"),
+        gemini.join("antigravity-ide"),
+        gemini.join("antigravity-backup"),
+        home.join(".config").join("antigravity"),
+    ]
+    .into_iter()
+    .map(|app| app.join("conversations"))
+    .collect();
+
+    let t3_profiles = home.join(".t3/userdata/providers/antigravity");
+    for profile in fs::read_dir(t3_profiles).into_iter().flatten().flatten() {
+        let conversations = profile.path().join("antigravity-acp").join("conversations");
+        if conversations.is_dir() {
+            roots.push(conversations);
+        }
+    }
+    roots
+}
+
+/// Return the `conversations` folder in `data_dir`, or `data_dir` itself if it has none.
+fn conversations_folder(data_dir: PathBuf) -> PathBuf {
+    let conversations = data_dir.join("conversations");
+    if conversations.is_dir() {
+        conversations
+    } else {
+        data_dir
+    }
 }
 
 /// Open a file for reading with Windows share-delete (`FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE`).
@@ -191,6 +261,89 @@ fn file_stamp(path: &Path) -> std::io::Result<(i64, u64)> {
     Ok((mtime_ns, meta.len()))
 }
 
+/// Stamp a conversation database together with its `-wal` file, which holds the newest rows.
+fn database_stamp(path: &Path) -> std::io::Result<(i64, u64)> {
+    let (mtime_ns, size) = file_stamp(path)?;
+    let mut wal_path = path.as_os_str().to_owned();
+    wal_path.push("-wal");
+    Ok(match file_stamp(Path::new(&wal_path)) {
+        Ok((wal_mtime_ns, wal_size)) if wal_size > 0 => {
+            (mtime_ns.max(wal_mtime_ns), size.saturating_add(wal_size))
+        }
+        _ => (mtime_ns, size),
+    })
+}
+
+/// Read and decode one Gemini conversation database without changing it.
+fn read_gemini_conversation(path: &Path) -> Result<ParsedLog, StoreError> {
+    let db = Connection::open_with_flags(
+        path,
+        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+    )?;
+    db.busy_timeout(CONVERSATION_BUSY_TIMEOUT)?;
+    let rows = load_conversation_rows(&db)?;
+    let session_id = path.file_stem().unwrap_or_default().to_string_lossy();
+    let file_time: DateTime<Utc> = fs::metadata(path)?.modified()?.into();
+    let records = parse_gemini_conversation(&rows, &session_id, file_time).map_err(|_| {
+        std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            "conversation row is damaged",
+        )
+    })?;
+    Ok(ParsedLog {
+        records,
+        ..ParsedLog::default()
+    })
+}
+
+/// Load the usage rows of a conversation. A table that is not there gives no rows.
+fn load_conversation_rows(db: &Connection) -> Result<ConversationRows, rusqlite::Error> {
+    let tables: HashSet<String> = db
+        .prepare("SELECT name FROM sqlite_master WHERE type = 'table'")?
+        .query_map([], |row| row.get(0))?
+        .collect::<Result<_, _>>()?;
+    let blobs_of = |table: &str, sql: &str| {
+        if tables.contains(table) {
+            load_indexed_blobs(db, sql)
+        } else {
+            Ok(Vec::new())
+        }
+    };
+    let trajectory = if tables.contains("trajectory_metadata_blob") {
+        db.query_row(
+            "SELECT data FROM trajectory_metadata_blob WHERE data IS NOT NULL LIMIT 1",
+            [],
+            |row| row.get(0),
+        )
+        .optional()?
+    } else {
+        None
+    };
+    Ok(ConversationRows {
+        generations: blobs_of(
+            "gen_metadata",
+            "SELECT idx, data FROM gen_metadata WHERE data IS NOT NULL ORDER BY idx",
+        )?,
+        steps: blobs_of(
+            "steps",
+            "SELECT idx, metadata FROM steps WHERE metadata IS NOT NULL ORDER BY idx",
+        )?,
+        trajectory,
+    })
+}
+
+/// Load rows of an index column and a blob column.
+fn load_indexed_blobs(db: &Connection, sql: &str) -> Result<Vec<IndexedBlob>, rusqlite::Error> {
+    db.prepare(sql)?
+        .query_map([], |row| {
+            Ok(IndexedBlob {
+                index: row.get(0)?,
+                data: row.get(1)?,
+            })
+        })?
+        .collect()
+}
+
 /// Deterministic fallback session identifier derived from a file's normalized path.
 fn fallback_session_id(path_key: &str) -> String {
     let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
@@ -201,13 +354,14 @@ fn fallback_session_id(path_key: &str) -> String {
     format!("{hash:016x}")
 }
 
-/// Recursively discover `.jsonl` files under `roots`.
+/// Recursively discover files that end with `extension` under `roots`.
 ///
 /// A root can itself be a link, because users move their log folder to another drive. Links
 /// inside a root are not followed, so a scan cannot leave the root or loop.
-fn discover_jsonl_files(
+fn discover_log_files(
     provider: ProviderId,
     roots: &[PathBuf],
+    extension: &str,
     warnings: &mut Vec<String>,
 ) -> (BTreeMap<String, PathBuf>, bool) {
     let mut files = BTreeMap::new();
@@ -259,7 +413,7 @@ fn discover_jsonl_files(
                 if file_type.is_file() {
                     let name = entry.file_name();
                     let name_str = name.to_string_lossy();
-                    if name_str.ends_with(".jsonl") {
+                    if name_str.ends_with(extension) {
                         let key = fs::canonicalize(&path)
                             .unwrap_or_else(|_| path.clone())
                             .to_string_lossy()
@@ -347,7 +501,7 @@ fn quarantine_corrupt_db(path: &Path) -> std::io::Result<()> {
     fs::rename(path, backup)
 }
 
-/// SQLite-backed per-file cache for local CLI JSONL session logs.
+/// SQLite-backed per-file cache for local CLI session logs.
 pub struct SessionHistoryStore {
     path: PathBuf,
     scan_lock: Mutex<()>,
@@ -390,17 +544,55 @@ impl SessionHistoryStore {
     where
         F: Fn(&str, &str) -> ParsedLog,
     {
+        let read_jsonl = |path: &Path, path_key: &str| {
+            let content = read_bounded_jsonl_text(path)?;
+            Ok(parse_fn(&content, &fallback_session_id(path_key)))
+        };
+        self.scan_files(
+            provider,
+            roots,
+            &LogFileFormat {
+                extension: ".jsonl",
+                stamp: file_stamp,
+                read: &read_jsonl,
+            },
+        )
+    }
+
+    /// Scan `roots` for Gemini conversation databases, reusing the cache for unchanged files.
+    pub fn scan_gemini_conversations(
+        &self,
+        roots: &[PathBuf],
+    ) -> Result<SessionScanResult, StoreError> {
+        self.scan_files(
+            ProviderId::Gemini,
+            roots,
+            &LogFileFormat {
+                extension: ".db",
+                stamp: database_stamp,
+                read: &|path, _| read_gemini_conversation(path),
+            },
+        )
+    }
+
+    /// Scan the files of one format, and rebuild the cache database if it is damaged.
+    fn scan_files(
+        &self,
+        provider: ProviderId,
+        roots: &[PathBuf],
+        format: &LogFileFormat<'_>,
+    ) -> Result<SessionScanResult, StoreError> {
         let _guard = self.scan_lock.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(parent) = self.path.parent() {
             fs::create_dir_all(parent)?;
         }
 
-        match self.scan_once(provider, roots, &parse_fn) {
+        match self.scan_once(provider, roots, format) {
             Ok(result) => Ok(result),
             Err(StoreError::Sqlite(ref err)) if is_corrupt_sqlite_error(err) => {
                 tracing::warn!(path = %self.path.display(), error = %err, "rebuilding corrupt session cache");
                 quarantine_corrupt_db(&self.path)?;
-                let mut rebuilt = self.scan_once(provider, roots, &parse_fn)?;
+                let mut rebuilt = self.scan_once(provider, roots, format)?;
                 rebuilt
                     .warnings
                     .push("Damaged usage cache rebuilt from available local logs.".to_string());
@@ -411,21 +603,19 @@ impl SessionHistoryStore {
     }
 
     /// Run one transactional scan against the cache database.
-    fn scan_once<F>(
+    fn scan_once(
         &self,
         provider: ProviderId,
         roots: &[PathBuf],
-        parse_fn: &F,
-    ) -> Result<SessionScanResult, StoreError>
-    where
-        F: Fn(&str, &str) -> ParsedLog,
-    {
+        format: &LogFileFormat<'_>,
+    ) -> Result<SessionScanResult, StoreError> {
         let mut conn = Connection::open(&self.path)?;
         init_cache_schema(&mut conn)?;
 
         let cached = load_provider_cache(&conn, provider)?;
         let mut warnings = Vec::new();
-        let (discovered, had_walk_error) = discover_jsonl_files(provider, roots, &mut warnings);
+        let (discovered, had_walk_error) =
+            discover_log_files(provider, roots, format.extension, &mut warnings);
 
         let tx = conn.transaction()?;
         let mut records = Vec::new();
@@ -440,7 +630,7 @@ impl SessionHistoryStore {
                 .and_then(|entry| serde_json::from_str(&entry.parsed_records_json).ok())
                 .unwrap_or_default();
 
-            let (mtime_ns, size) = match file_stamp(file_path) {
+            let (mtime_ns, size) = match (format.stamp)(file_path) {
                 Ok(stamp) => stamp,
                 Err(err) => {
                     tracing::warn!(path = %file_path.display(), error = %err, "failed to stat log file; keeping cache");
@@ -470,8 +660,8 @@ impl SessionHistoryStore {
                 continue;
             }
 
-            let content = match read_bounded_jsonl_text(file_path) {
-                Ok(text) => text,
+            let parsed = match (format.read)(file_path, path_key) {
+                Ok(parsed) => parsed,
                 Err(err) => {
                     tracing::warn!(path = %file_path.display(), error = %err, "failed to read log file; keeping cache");
                     records.extend(cached_records);
@@ -483,8 +673,6 @@ impl SessionHistoryStore {
                 }
             };
 
-            let fallback = fallback_session_id(path_key);
-            let parsed = parse_fn(&content, &fallback);
             if parsed.excluded_fork_replay {
                 warnings.push(format!(
                     "{}: forked session replay excluded (partial history)",

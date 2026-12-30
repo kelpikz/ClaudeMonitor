@@ -10,16 +10,16 @@
   <p>
     <img src="https://img.shields.io/badge/platform-Windows%2010%2F11-0078D4?logo=windows&logoColor=white" alt="Windows 10/11" />
     <img src="https://img.shields.io/github/license/kelpikz/ClaudeMonitor" alt="MIT license" />
-    <img src="https://img.shields.io/badge/tests-280%20passing-2ea043" alt="280 tests passing" />
+    <img src="https://img.shields.io/badge/tests-323%20passing-2ea043" alt="323 tests passing" />
   </p>
 </div>
 
-ClaudeMonitor is a native Windows system-tray app written in Rust that tracks your **Claude** and **OpenAI Codex** usage limits at a glance. One tray icon covers both providers — colored by the worst state across your limits and showing the `%` remaining on the window that will run out first. Left-click it for a live **Usage Card** with 5-hour and 7-day bars and a burn-rate forecast, or keep the optional stacked taskbar label visible next to your clock.
+ClaudeMonitor is a native Windows system-tray app written in Rust that tracks your **Claude**, **OpenAI Codex**, and **Google Gemini** usage limits at a glance. One tray icon covers all providers — colored by the worst state across your limits and showing the `%` remaining on the window that will run out first. Left-click it for a live **Usage Card** with 5-hour and 7-day bars and a burn-rate forecast, or keep the optional stacked taskbar label visible next to your clock.
 
 <table align="center">
   <tr>
     <td align="center" width="25%"><strong>📦 Portable native exe</strong><br />One statically-linked Rust exe.<br />No installer or runtime required.</td>
-    <td align="center" width="25%"><strong>🔐 Uses your CLIs</strong><br />Queries the local Claude Code<br />and Codex CLIs you already signed into.</td>
+    <td align="center" width="25%"><strong>🔐 Uses your CLIs</strong><br />Queries the local Claude Code, Codex<br />and Antigravity CLIs you already signed into.</td>
     <td align="center" width="25%"><strong>📊 Forecasts &amp; history</strong><br />Left-click usage card, burn-rate<br />forecast, history chart &amp; project costs.</td>
     <td align="center" width="25%"><strong>🧪 Tested</strong><br />Automated Rust test suite<br />covering core, I/O, Win32 &amp; UI.</td>
   </tr>
@@ -37,7 +37,7 @@ ClaudeMonitor is a native Windows system-tray app written in Rust that tracks yo
 - **Left-click Usage Card:** Fluent Direct2D flyout anchored to the clicked monitor showing 5-hour and 7-day progress bars, reset times, a marker on the limiting window, and a burn-rate forecast (`"Empty at ..."` or `"Lasts until reset"`).
 - **Stacked taskbar usage label:** Per-pixel alpha Direct2D/DirectWrite label embedded in the Windows taskbar with automatic sibling-widget avoidance (such as TrafficMonitor) and Explorer-restart recovery.
 - **Desktop alerts & quiet hours:** Configurable low-limit thresholds, window-reset alerts, and local quiet hours.
-- **Lean CLI auto-refresh:** On by default for each enabled provider — automatically renews expired tokens and wakes idle 5-hour windows with a small CLI request (which counts toward your allowance). Turn either switch off or customize model, effort, and cooldown in **Settings…** → **Providers**, or use **Copy command** and **Run now**.
+- **Lean CLI auto-refresh:** On by default for each enabled provider — automatically renews expired tokens and wakes idle 5-hour windows with a small CLI request (which counts toward your allowance). For Gemini, the idle wake is off by default because each Antigravity CLI run uses more allowance. Turn either switch off or customize model, effort, and cooldown in **Settings…** → **Providers**, or use **Copy command** and **Run now**.
 - **Usage history & per-project breakdown:** 24-hour / 7-day allowance history chart and 30-day per-project session, token, and estimated cost breakdown from local CLI logs (everything stays on your PC).
 
 ## Installation (Windows)
@@ -46,13 +46,14 @@ ClaudeMonitor is distributed as a portable 64-bit Windows executable for **Windo
 
 1. Install [Claude Code](https://docs.anthropic.com/en/docs/claude-code/overview) (`claude` on `PATH`) and sign in once. ClaudeMonitor queries Claude Code directly through its local CLI protocol; it never asks for an API key.
    To track Codex as well, install the [Codex CLI](https://developers.openai.com/codex/cli), run `codex login`, and enable Codex under **Settings…** → **Providers** (Codex tracking is off by default so users without Codex keep a clean green status).
+   To track Gemini, install the [Antigravity CLI](https://antigravity.google) (`agy` on `PATH`), run `agy` and sign in once, and enable Gemini under **Settings…** → **Providers** (also off by default). ClaudeMonitor shows the Gemini limits of your Antigravity plan.
 2. Download `ClaudeMonitor.exe` from the [latest GitHub release](https://github.com/kelpikz/ClaudeMonitor/releases/latest).
 3. Place the executable in a permanent folder, such as `%LOCALAPPDATA%\ClaudeMonitor`, and double-click it.
 4. Look for the ClaudeMonitor icon in the Windows notification area. Right-click it, open **Settings…**, and enable **Start with Windows** if you want it to launch automatically at sign-in.
 
    **Settings…** is a 6-tab Fluent dialog following Windows light/dark mode:
    - **General** — startup, poll interval, amber/red thresholds, and log folder shortcut.
-   - **Providers** — Claude and Codex enable switches, auto-refresh (token renewal, idle wake, cooldown, model, effort, Copy command, Run now), usage page links, and 30-day local token/cost totals.
+   - **Providers** — Claude, Codex, and Gemini enable switches, auto-refresh (token renewal, idle wake, cooldown, model, effort, Copy command, Run now), usage page links, and 30-day local token/cost totals.
    - **Alerts** — low-limit warning levels, window reset alerts, and quiet hours.
    - **Taskbar** — toggle the taskbar label and inspect its placement status.
    - **Usage** — 24-hour / 7-day allowance history chart.
@@ -80,7 +81,7 @@ Requires **Rust 1.95+** (`x86_64-pc-windows-msvc` target) and Visual Studio 2022
 | `rust\cargo-msvc.cmd clippy --workspace --all-targets --manifest-path rust/Cargo.toml -- -D warnings` | Run Clippy across all crates and tests |
 | `cargo fmt --all --manifest-path rust/Cargo.toml` | Format the Rust workspace |
 | `rust\cargo-msvc.cmd build --release --manifest-path rust/Cargo.toml -p claudemonitor-app` | Build `ClaudeMonitor.exe` in release mode |
-| `ClaudeMonitor.exe poll` | Fetch both providers once via CLI protocols, print JSON, and exit |
+| `ClaudeMonitor.exe poll` | Fetch all providers once via CLI protocols, print JSON, and exit |
 
 Logs are written to `%APPDATA%\claudemonitor\claudemonitor.log`. Set `RUST_LOG` (for example `RUST_LOG=warn,claudemonitor_app=debug`) to override the default `INFO` level.
 

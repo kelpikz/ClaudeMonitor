@@ -4,7 +4,7 @@ use serde_json::Value;
 
 use crate::models::{CliReply, EffortLevel, ProviderId};
 
-/// Minimal system prompt passed to both CLIs during a nudge.
+/// Minimal system prompt passed to the Claude and Codex CLIs during a nudge.
 pub const NUDGE_INSTRUCTIONS: &str = "Reply briefly.";
 /// Default reasoning effort requested when the user leaves effort blank.
 pub const DEFAULT_NUDGE_EFFORT: &str = "low";
@@ -130,6 +130,30 @@ pub fn codex_cli_arguments(
     args
 }
 
+/// Build the Antigravity CLI argv for one authenticated Gemini nudge.
+///
+/// `agy` has no lean mode: `--mode plan` stops file changes and `--no-server` stops the
+/// background server. `--effort` is passed only when chosen, because some models reject it.
+pub fn gemini_cli_arguments(model: &str, effort: EffortLevel) -> Vec<String> {
+    let mut args = vec![
+        "--output-format",
+        "json",
+        "--mode",
+        "plan",
+        "--disable-slash-commands",
+        "--no-server",
+    ];
+    let trimmed_model = model.trim();
+    if !trimmed_model.is_empty() {
+        args.extend(["--model", trimmed_model]);
+    }
+    if effort != EffortLevel::Default {
+        args.extend(["--effort", effort.as_str()]);
+    }
+    args.extend(["--print", "hi"]);
+    args.into_iter().map(str::to_string).collect()
+}
+
 fn push_override(args: &mut Vec<String>, setting: String) {
     args.push("-c".to_string());
     args.push(setting);
@@ -145,6 +169,7 @@ pub fn cli_arguments(
     match provider {
         ProviderId::Claude => claude_cli_arguments(model, effort),
         ProviderId::Codex => codex_cli_arguments(model, effort, codex_mcp_servers),
+        ProviderId::Gemini => gemini_cli_arguments(model, effort),
     }
 }
 
@@ -282,6 +307,40 @@ pub fn parse_codex_cli_reply(exit_code: i32, stdout: &str, stderr: &str) -> CliR
     failed_reply(codex_failure_detail(&events, exit_code, stderr))
 }
 
+/// Parse the JSON envelope printed by `agy --output-format json --print`.
+pub fn parse_gemini_cli_reply(exit_code: i32, stdout: &str, stderr: &str) -> CliReply {
+    let Some(envelope) = parse_json_object(stdout) else {
+        return failed_reply(if exit_code != 0 {
+            exit_detail("Gemini", exit_code, stderr)
+        } else {
+            "The Gemini CLI printed a reply that could not be read.".to_string()
+        });
+    };
+    let text = |key: &str| {
+        envelope
+            .get(key)
+            .and_then(Value::as_str)
+            .map_or("", str::trim)
+    };
+    if exit_code != 0 || text("status") != "SUCCESS" {
+        return failed_reply(match text("error") {
+            "" => exit_detail("Gemini", exit_code, stderr),
+            reason => reason.to_string(),
+        });
+    }
+
+    let usage = envelope.get("usage").and_then(Value::as_object);
+    CliReply {
+        succeeded: true,
+        detail: String::new(),
+        input_tokens: usage.and_then(|u| json_u64(u.get("input_tokens"))),
+        output_tokens: usage.and_then(|u| json_u64(u.get("output_tokens"))),
+        reply_text: text("response").to_string(),
+        cost_usd: None,
+        duration_seconds: None,
+    }
+}
+
 /// Parse the CLI reply for any supported provider.
 pub fn parse_cli_reply(
     provider: ProviderId,
@@ -292,6 +351,7 @@ pub fn parse_cli_reply(
     match provider {
         ProviderId::Claude => parse_claude_cli_reply(exit_code, stdout, stderr),
         ProviderId::Codex => parse_codex_cli_reply(exit_code, stdout, stderr),
+        ProviderId::Gemini => parse_gemini_cli_reply(exit_code, stdout, stderr),
     }
 }
 

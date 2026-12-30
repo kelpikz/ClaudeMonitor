@@ -78,6 +78,12 @@ const fn provider_copy(provider: ProviderId) -> ProviderCopy {
             missing_credentials: "Codex credentials not found — log in via Codex",
             sign_in_needed: "Codex sign-in needed — run: codex login",
         },
+        ProviderId::Gemini => ProviderCopy {
+            heading: "Gemini usage",
+            token_expired: "Gemini token expired — start Antigravity to refresh",
+            missing_credentials: "Gemini credentials not found — run agy and log in",
+            sign_in_needed: "Gemini login needed — run agy and log in",
+        },
     }
 }
 

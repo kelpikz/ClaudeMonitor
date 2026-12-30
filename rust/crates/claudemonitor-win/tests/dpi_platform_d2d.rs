@@ -6,7 +6,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use claudemonitor_core::models::{ProviderId, ThemeMode};
 use claudemonitor_win::bridge::Win32MessageWindow;
-use claudemonitor_win::d2d::{BgraBitmap, D2dRenderer, RgbaBitmap};
+use claudemonitor_win::d2d::{BgraBitmap, D2dRenderer, GEMINI_GLYPH_RGB, RgbaBitmap};
 use claudemonitor_win::dpi::{
     DEFAULT_DPI, detect_apps_theme, detect_system_theme, enable_per_monitor_dpi_awareness,
     monitor_dpi_for_window, scale_f32_for_dpi, scale_for_dpi, system_dpi,
@@ -273,6 +273,34 @@ fn claude_starburst_has_eleven_rays_and_no_holes_where_they_overlap() {
     let opaque = |i: usize| alpha_at(&bmp, 0.40, angle(i % STEPS)) > 127;
     let rays = (0..STEPS).filter(|&i| !opaque(i) && opaque(i + 1)).count();
     assert_eq!(rays, 11);
+}
+
+#[test]
+fn gemini_spark_has_four_points_and_a_solid_center() {
+    let renderer = D2dRenderer::new().expect("init D2D");
+    let bmp = renderer
+        .render_provider_glyph(ProviderId::Gemini, 200, GEMINI_GLYPH_RGB)
+        .expect("render Gemini spark");
+    let quarter = std::f32::consts::FRAC_PI_2;
+    assert_eq!(alpha_at(&bmp, 0.05, 0.0), 255);
+    for side in 0..4 {
+        let point = quarter * side as f32;
+        assert!(alpha_at(&bmp, 0.40, point) > 200, "point {side}");
+        assert_eq!(alpha_at(&bmp, 0.30, point + quarter / 2.0), 0, "gap {side}");
+    }
+
+    for size in [10u32, 14, 28] {
+        let small = renderer
+            .render_provider_glyph(ProviderId::Gemini, size, GEMINI_GLYPH_RGB)
+            .expect("render small spark");
+        let covered = small
+            .pixels
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .filter(|px| px[3] > 40);
+        assert!(covered.count() > size as usize, "too faint at {size}px");
+    }
 }
 
 #[test]
