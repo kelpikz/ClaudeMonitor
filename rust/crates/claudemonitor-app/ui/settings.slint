@@ -33,6 +33,8 @@ export struct ProjectRowItem {
 
 export component SettingsWindow inherits Window {
     title: "ClaudeMonitor Settings";
+    in property <image> app-icon;
+    icon: root.app-icon;
     preferred-width: 820px;
     preferred-height: 620px;
     min-width: 680px;
@@ -224,9 +226,10 @@ export component SettingsWindow inherits Window {
                         }
 
                         Text {
-                            text: "UI powered by Slint (https://slint.dev) — Royalty-free license.";
+                            text: "UI built with Slint (https://slint.dev) — Slint Royalty-free Desktop, Mobile, and Web Applications License 2.0.";
                             color: root.muted-text;
                             font-size: 11px;
+                            wrap: word-wrap;
                         }
                     }
                 }

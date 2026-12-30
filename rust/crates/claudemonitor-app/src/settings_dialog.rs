@@ -88,8 +88,12 @@ pub struct SettingsDialog {
 impl SettingsDialog {
     /// Create the hidden window and connect its callbacks.
     pub fn new(deps: Rc<SettingsDialogDeps>, config: &Config) -> Result<Self, PlatformError> {
+        let window = SettingsWindow::new()?;
+        if let Some(icon) = crate::app_icon::application_slint_icon() {
+            window.set_app_icon(icon);
+        }
         let dialog = Self {
-            window: Rc::new(SettingsWindow::new()?),
+            window: Rc::new(window),
             state: Rc::new(RefCell::new(DialogState {
                 pending: PendingSettings::from_config(config, deps.autostart_enabled()),
                 selected_provider: ProviderId::Claude,

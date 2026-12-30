@@ -13,7 +13,7 @@ use chrono::{DateTime, TimeZone, Utc};
 use claudemonitor_core::models::{FetchError, ProviderId};
 use claudemonitor_core::time::{Clock, ObservedAt};
 use claudemonitor_sources::claude::{
-    self, ClaudeCliSource, claude_probe_args, claude_probe_env_changes, classify_claude_error,
+    self, ClaudeCliSource, classify_claude_error, claude_probe_args, claude_probe_env_changes,
     default_managed_mcp_paths, extract_control_response, get_usage_request_json,
     has_any_managed_mcp_config, has_managed_mcp_config, initialize_request_json,
     is_claude_unauthenticated, is_control_response_for, parse_get_usage_response,
@@ -68,12 +68,7 @@ struct FakeCliScript {
     captured_env: PathBuf,
 }
 
-fn write_fake_cli(
-    dir: &Path,
-    name: &str,
-    steps: &[&[&str]],
-    extra_tail: &str,
-) -> FakeCliScript {
+fn write_fake_cli(dir: &Path, name: &str, steps: &[&[&str]], extra_tail: &str) -> FakeCliScript {
     let program = dir.join(format!("{name}.cmd"));
     let captured_stdin = dir.join(format!("{name}.stdin.jsonl"));
     let captured_argv = dir.join(format!("{name}.argv.txt"));
@@ -102,9 +97,7 @@ fn write_fake_cli(
         for (step_idx, lines) in steps.iter().enumerate() {
             ps.push_str("$line = $stdin.ReadLine()\r\n");
             ps.push_str("if ($null -eq $line) { exit 0 }\r\n");
-            ps.push_str(
-                "[System.IO.File]::AppendAllText($stdinLog, $line + \"`n\", $utf8)\r\n",
-            );
+            ps.push_str("[System.IO.File]::AppendAllText($stdinLog, $line + \"`n\", $utf8)\r\n");
             for (line_idx, payload) in lines.iter().enumerate() {
                 let file = dir.join(format!("{name}.s{step_idx}.l{line_idx}.txt"));
                 fs::write(&file, format!("{payload}\n")).unwrap();
@@ -161,12 +154,11 @@ fn cli_session_skips_stray_lines_and_returns_matching_json() {
     ))
     .unwrap();
 
-    let matched = read_matching_json_from_channel(
-        &rx,
-        Instant::now() + Duration::from_secs(2),
-        |v| v.get("id").and_then(Value::as_u64) == Some(4),
-    )
-    .expect("matching response");
+    let matched =
+        read_matching_json_from_channel(&rx, Instant::now() + Duration::from_secs(2), |v| {
+            v.get("id").and_then(Value::as_u64) == Some(4)
+        })
+        .expect("matching response");
 
     assert_eq!(matched["result"]["ok"], true);
 }
@@ -181,10 +173,9 @@ fn cli_session_rejects_excessive_consecutive_stray_lines() {
         .unwrap();
     }
 
-    let err = read_matching_json_from_channel(&rx, Instant::now() + Duration::from_secs(2), |_| {
-        true
-    })
-    .unwrap_err();
+    let err =
+        read_matching_json_from_channel(&rx, Instant::now() + Duration::from_secs(2), |_| true)
+            .unwrap_err();
     assert!(matches!(err, SessionError::TooManyStrayLines));
 }
 
@@ -285,7 +276,10 @@ fn has_managed_mcp_config_checks_path_existence() {
     let missing = tmp.path().join("managed-mcp.json");
     let present = tmp.path().join("programdata-managed-mcp.json");
     assert!(!has_managed_mcp_config(&missing));
-    assert!(!has_any_managed_mcp_config(&[missing.clone(), present.clone()]));
+    assert!(!has_any_managed_mcp_config(&[
+        missing.clone(),
+        present.clone()
+    ]));
     fs::write(&present, "{}").unwrap();
     assert!(has_managed_mcp_config(&present));
     assert!(has_any_managed_mcp_config(&[missing, present]));
@@ -455,8 +449,14 @@ fn claude_parse_get_usage_response_handles_precise_fallback_and_errors() {
 
 #[test]
 fn claude_error_classifier_maps_common_cli_failures() {
-    assert_eq!(classify_claude_error("HTTP 401 unauthorized"), FetchError::TokenExpired);
-    assert_eq!(classify_claude_error("OAuth token expired"), FetchError::TokenExpired);
+    assert_eq!(
+        classify_claude_error("HTTP 401 unauthorized"),
+        FetchError::TokenExpired
+    );
+    assert_eq!(
+        classify_claude_error("OAuth token expired"),
+        FetchError::TokenExpired
+    );
     assert_eq!(
         classify_claude_error("Failed to fetch rate limits: 401 Unauthorized"),
         FetchError::TokenExpired
@@ -469,14 +469,38 @@ fn claude_error_classifier_maps_common_cli_failures() {
         classify_claude_error("failed to read rate limits: network unreachable"),
         FetchError::Offline
     );
-    assert_eq!(classify_claude_error("not logged in — run claude auth login"), FetchError::NoCredentials);
-    assert_eq!(classify_claude_error("HTTP 429 too many requests"), FetchError::RateLimited);
-    assert_eq!(classify_claude_error("rate limit exceeded"), FetchError::RateLimited);
-    assert_eq!(classify_claude_error("rate_limit_exceeded"), FetchError::RateLimited);
-    assert_eq!(classify_claude_error("request was rate-limited"), FetchError::RateLimited);
-    assert_eq!(classify_claude_error("request timed out"), FetchError::Timeout);
-    assert_eq!(classify_claude_error("ECONNREFUSED network error"), FetchError::Offline);
-    assert_eq!(classify_claude_error("synthetic failure"), FetchError::Unknown);
+    assert_eq!(
+        classify_claude_error("not logged in — run claude auth login"),
+        FetchError::NoCredentials
+    );
+    assert_eq!(
+        classify_claude_error("HTTP 429 too many requests"),
+        FetchError::RateLimited
+    );
+    assert_eq!(
+        classify_claude_error("rate limit exceeded"),
+        FetchError::RateLimited
+    );
+    assert_eq!(
+        classify_claude_error("rate_limit_exceeded"),
+        FetchError::RateLimited
+    );
+    assert_eq!(
+        classify_claude_error("request was rate-limited"),
+        FetchError::RateLimited
+    );
+    assert_eq!(
+        classify_claude_error("request timed out"),
+        FetchError::Timeout
+    );
+    assert_eq!(
+        classify_claude_error("ECONNREFUSED network error"),
+        FetchError::Offline
+    );
+    assert_eq!(
+        classify_claude_error("synthetic failure"),
+        FetchError::Unknown
+    );
 }
 
 // =========================================================================
@@ -510,7 +534,10 @@ fn codex_app_server_request_builders_and_routing_checks() {
 
     assert!(is_jsonrpc_response_for(&json!({"id": 4, "result": {}}), 4));
     assert!(!is_jsonrpc_response_for(&json!({"id": 3, "result": {}}), 4));
-    assert!(!is_jsonrpc_response_for(&json!({"method": "skills/changed"}), 4));
+    assert!(!is_jsonrpc_response_for(
+        &json!({"method": "skills/changed"}),
+        4
+    ));
 
     assert!(extract_jsonrpc_result(&json!({"id": 4, "result": {"ok": 1}})).is_ok());
     let (code, msg) =
@@ -521,11 +548,21 @@ fn codex_app_server_request_builders_and_routing_checks() {
 
     // Native OpenAI routing checks matching T3 Code.
     assert!(routes_to_native_openai(&json!({})));
-    assert!(routes_to_native_openai(&json!({"model_provider": "openai", "openai_base_url": null})));
-    assert!(routes_to_native_openai(&json!({"model_provider": "openai", "openai_base_url": "https://api.openai.com/v1"})));
-    assert!(routes_to_native_openai(&json!({"model_provider": "openai", "openai_base_url": "HTTPS://api.openai.com/v1"})));
-    assert!(routes_to_native_openai(&json!({"model_provider": "openai", "openai_base_url": "https://chatgpt.com/backend-api"})));
-    assert!(!routes_to_native_openai(&json!({"model_provider": "openai", "openai_base_url": "https://proxy.example.com/v1"})));
+    assert!(routes_to_native_openai(
+        &json!({"model_provider": "openai", "openai_base_url": null})
+    ));
+    assert!(routes_to_native_openai(
+        &json!({"model_provider": "openai", "openai_base_url": "https://api.openai.com/v1"})
+    ));
+    assert!(routes_to_native_openai(
+        &json!({"model_provider": "openai", "openai_base_url": "HTTPS://api.openai.com/v1"})
+    ));
+    assert!(routes_to_native_openai(
+        &json!({"model_provider": "openai", "openai_base_url": "https://chatgpt.com/backend-api"})
+    ));
+    assert!(!routes_to_native_openai(
+        &json!({"model_provider": "openai", "openai_base_url": "https://proxy.example.com/v1"})
+    ));
     assert!(!routes_to_native_openai(&json!({
         "model_provider": "openai",
         "openai_base_url": null,
@@ -535,8 +572,12 @@ fn codex_app_server_request_builders_and_routing_checks() {
         "model_provider": "openai",
         "model_providers": {"openai": {"base_url": "HTTPS://api.openai.com/v1"}}
     })));
-    assert!(!routes_to_native_openai(&json!({"model_provider": "custom", "model_providers": {"custom": {"base_url": "http://localhost:8080"}}})));
-    assert!(!routes_to_native_openai(&json!({"model_provider": "missing"})));
+    assert!(!routes_to_native_openai(
+        &json!({"model_provider": "custom", "model_providers": {"custom": {"base_url": "http://localhost:8080"}}})
+    ));
+    assert!(!routes_to_native_openai(
+        &json!({"model_provider": "missing"})
+    ));
 
     let env = codex_probe_env_changes();
     assert!(
@@ -559,7 +600,9 @@ fn codex_account_check_and_rate_limits_parser_match_t3code() {
         Err(FetchError::NoData)
     );
     assert_eq!(
-        check_codex_account(&json!({"account": {"type": "chatgpt", "planType": "plus"}, "requiresOpenaiAuth": true})),
+        check_codex_account(
+            &json!({"account": {"type": "chatgpt", "planType": "plus"}, "requiresOpenaiAuth": true})
+        ),
         Ok(CodexAccountKind::ChatGpt)
     );
 
@@ -580,9 +623,15 @@ fn codex_account_check_and_rate_limits_parser_match_t3code() {
     });
     let (fh, sd) = parse_app_server_rate_limits(&response).unwrap();
     assert_eq!(fh.as_ref().unwrap().utilization_pct, 6.0);
-    assert_eq!(fh.as_ref().unwrap().resets_at.unwrap().0.timestamp(), 1798478142);
+    assert_eq!(
+        fh.as_ref().unwrap().resets_at.unwrap().0.timestamp(),
+        1798478142
+    );
     assert_eq!(sd.as_ref().unwrap().utilization_pct, 7.0);
-    assert_eq!(sd.as_ref().unwrap().resets_at.unwrap().0.timestamp(), 1799028030);
+    assert_eq!(
+        sd.as_ref().unwrap().resets_at.unwrap().0.timestamp(),
+        1799028030
+    );
 
     // Non-codex limitId without rateLimitsByLimitId.codex is ignored -> NoData.
     let model_scoped_only = json!({
@@ -622,7 +671,10 @@ fn codex_account_check_and_rate_limits_parser_match_t3code() {
         FetchError::TokenExpired
     );
     assert_eq!(
-        classify_codex_rpc_error(Some(-32000), "Failed to fetch rate limits: 401 Unauthorized"),
+        classify_codex_rpc_error(
+            Some(-32000),
+            "Failed to fetch rate limits: 401 Unauthorized"
+        ),
         FetchError::TokenExpired
     );
     assert_eq!(
@@ -692,7 +744,10 @@ fn claude_cli_source_fetches_usage_via_control_protocol() {
     assert!(!argv.contains("--bare"), "argv={argv}");
 
     let env = fs::read_to_string(&fake.captured_env).unwrap();
-    assert!(env.contains("ENABLE_CLAUDEAI_MCP_SERVERS=false"), "env={env}");
+    assert!(
+        env.contains("ENABLE_CLAUDEAI_MCP_SERVERS=false"),
+        "env={env}"
+    );
     assert!(env.contains("CLAUDE_CODE_AUTO_CONNECT_IDE=0"), "env={env}");
 
     let stdin_lines: Vec<Value> = fs::read_to_string(&fake.captured_stdin)
@@ -731,8 +786,12 @@ fn claude_cli_source_maps_unauthenticated_rate_limit_timeout_and_missing_binary(
         tmp.path(),
         "claude-429",
         &[
-            &[r#"{"type":"control_response","response":{"subtype":"success","request_id":"cm-init","response":{"account":{"email":"a@b.com"}}}}"#],
-            &[r#"{"type":"control_response","response":{"subtype":"error","request_id":"cm-usage","error":"HTTP 429 Too Many Requests"}}"#],
+            &[
+                r#"{"type":"control_response","response":{"subtype":"success","request_id":"cm-init","response":{"account":{"email":"a@b.com"}}}}"#,
+            ],
+            &[
+                r#"{"type":"control_response","response":{"subtype":"error","request_id":"cm-usage","error":"HTTP 429 Too Many Requests"}}"#,
+            ],
         ],
         "",
     );
@@ -780,9 +839,7 @@ fn codex_cli_source_fetches_usage_via_app_server_jsonrpc() {
             &[
                 r#"{"id":2,"result":{"account":{"type":"chatgpt","email":"a@b.com","planType":"plus"},"requiresOpenaiAuth":true}}"#,
             ],
-            &[
-                r#"{"id":3,"result":{"config":{"model_provider":"openai","openai_base_url":null}}}"#,
-            ],
+            &[r#"{"id":3,"result":{"config":{"model_provider":"openai","openai_base_url":null}}}"#],
             &[
                 r#"{"method":"skills/changed"}"#,
                 r#"{"id":4,"result":{"rateLimits":{"limitId":"codex","planType":"plus","primary":{"usedPercent":15,"windowDurationMins":300,"resetsAt":1798478142},"secondary":{"usedPercent":28,"windowDurationMins":10080,"resetsAt":1799028030}},"rateLimitsByLimitId":{"codex":{"limitId":"codex","planType":"plus","primary":{"usedPercent":15,"windowDurationMins":300,"resetsAt":1798478142},"secondary":{"usedPercent":28,"windowDurationMins":10080,"resetsAt":1799028030}}}}}"#,
@@ -791,9 +848,10 @@ fn codex_cli_source_fetches_usage_via_app_server_jsonrpc() {
         "",
     );
 
-    let source = CodexCliSource::from_codex_home(tmp.path().to_path_buf(), Arc::new(CliRunner::new()))
-        .with_program(fake.program.to_string_lossy().into_owned())
-        .with_clock(Arc::new(FixedClock(fixed_time())));
+    let source =
+        CodexCliSource::from_codex_home(tmp.path().to_path_buf(), Arc::new(CliRunner::new()))
+            .with_program(fake.program.to_string_lossy().into_owned())
+            .with_clock(Arc::new(FixedClock(fixed_time())));
 
     let reading = source.fetch();
     assert_eq!(reading.provider, ProviderId::Codex);
@@ -835,10 +893,11 @@ fn codex_cli_source_maps_unauthenticated_custom_endpoint_and_rpc_errors() {
         ],
         "",
     );
-    let r_unauth = CodexCliSource::from_codex_home(tmp.path().to_path_buf(), Arc::new(CliRunner::new()))
-        .with_program(unauth.program.to_string_lossy().into_owned())
-        .with_clock(Arc::new(FixedClock(fixed_time())))
-        .fetch();
+    let r_unauth =
+        CodexCliSource::from_codex_home(tmp.path().to_path_buf(), Arc::new(CliRunner::new()))
+            .with_program(unauth.program.to_string_lossy().into_owned())
+            .with_clock(Arc::new(FixedClock(fixed_time())))
+            .fetch();
     assert_eq!(r_unauth.error, Some(FetchError::NoCredentials));
 
     // Non-native proxy endpoint -> NoData (unsupported).
@@ -849,14 +908,17 @@ fn codex_cli_source_maps_unauthenticated_custom_endpoint_and_rpc_errors() {
             &[r#"{"id":1,"result":{"userAgent":"codex-cli/0.180.0"}}"#],
             &[],
             &[r#"{"id":2,"result":{"account":{"type":"chatgpt"},"requiresOpenaiAuth":true}}"#],
-            &[r#"{"id":3,"result":{"config":{"model_provider":"openai","openai_base_url":"https://my-proxy.internal/v1"}}}"#],
+            &[
+                r#"{"id":3,"result":{"config":{"model_provider":"openai","openai_base_url":"https://my-proxy.internal/v1"}}}"#,
+            ],
         ],
         "",
     );
-    let r_proxy = CodexCliSource::from_codex_home(tmp.path().to_path_buf(), Arc::new(CliRunner::new()))
-        .with_program(custom_route.program.to_string_lossy().into_owned())
-        .with_clock(Arc::new(FixedClock(fixed_time())))
-        .fetch();
+    let r_proxy =
+        CodexCliSource::from_codex_home(tmp.path().to_path_buf(), Arc::new(CliRunner::new()))
+            .with_program(custom_route.program.to_string_lossy().into_owned())
+            .with_clock(Arc::new(FixedClock(fixed_time())))
+            .fetch();
     assert_eq!(r_proxy.error, Some(FetchError::NoData));
 
     // JSON-RPC token expired error on account/rateLimits/read -> TokenExpired.
@@ -872,10 +934,11 @@ fn codex_cli_source_maps_unauthenticated_custom_endpoint_and_rpc_errors() {
         ],
         "",
     );
-    let r_expired = CodexCliSource::from_codex_home(tmp.path().to_path_buf(), Arc::new(CliRunner::new()))
-        .with_program(expired.program.to_string_lossy().into_owned())
-        .with_clock(Arc::new(FixedClock(fixed_time())))
-        .fetch();
+    let r_expired =
+        CodexCliSource::from_codex_home(tmp.path().to_path_buf(), Arc::new(CliRunner::new()))
+            .with_program(expired.program.to_string_lossy().into_owned())
+            .with_clock(Arc::new(FixedClock(fixed_time())))
+            .fetch();
     assert_eq!(r_expired.error, Some(FetchError::TokenExpired));
 }
 
@@ -890,7 +953,9 @@ fn codex_cli_source_serializes_with_shared_cli_runner_lock() {
             &[],
             &[r#"{"id":2,"result":{"account":{"type":"chatgpt"},"requiresOpenaiAuth":true}}"#],
             &[r#"{"id":3,"result":{"config":{}}}"#],
-            &[r#"{"id":4,"result":{"rateLimits":{"limitId":"codex","primary":{"usedPercent":10,"windowDurationMins":300,"resetsAt":1798478142}}}}"#],
+            &[
+                r#"{"id":4,"result":{"rateLimits":{"limitId":"codex","primary":{"usedPercent":10,"windowDurationMins":300,"resetsAt":1798478142}}}}"#,
+            ],
         ],
         "",
     );
@@ -937,7 +1002,8 @@ fn provider_registry_with_cli_runner_registers_both_cli_sources() {
     // Sanity check default_model on Codex still reads config.toml.
     let tmp = tempdir().unwrap();
     fs::write(tmp.path().join("config.toml"), "model = \"gpt-5.4\"\n").unwrap();
-    let codex = CodexCliSource::from_codex_home(tmp.path().to_path_buf(), Arc::new(CliRunner::new()));
+    let codex =
+        CodexCliSource::from_codex_home(tmp.path().to_path_buf(), Arc::new(CliRunner::new()));
     assert_eq!(codex.default_model(), "gpt-5.4");
     assert!(claude::DEFAULT_CLAUDE_PROGRAM == "claude");
     assert!(codex::DEFAULT_CODEX_PROGRAM == "codex");
@@ -952,8 +1018,12 @@ fn claude_cli_source_omits_strict_mcp_config_when_managed_mcp_exists() {
         tmp.path(),
         "fake-claude-managed",
         &[
-            &[r#"{"type":"control_response","response":{"subtype":"success","request_id":"cm-init","response":{"account":{"email":"a@b.com"}}}}"#],
-            &[r#"{"type":"control_response","response":{"subtype":"success","request_id":"cm-usage","response":{"rate_limits_available":true,"rate_limits":{"five_hour":{"utilization":5,"resets_at":"2026-12-28T15:00:00Z"}}}}}"#],
+            &[
+                r#"{"type":"control_response","response":{"subtype":"success","request_id":"cm-init","response":{"account":{"email":"a@b.com"}}}}"#,
+            ],
+            &[
+                r#"{"type":"control_response","response":{"subtype":"success","request_id":"cm-usage","response":{"rate_limits_available":true,"rate_limits":{"five_hour":{"utilization":5,"resets_at":"2026-12-28T15:00:00Z"}}}}}"#,
+            ],
         ],
         "",
     );
@@ -998,10 +1068,11 @@ fn cli_early_exit_captures_stderr_diagnostic_on_both_providers() {
         &[&[r#"{"id":1,"result":{"userAgent":"codex-cli/0.180.0"}}"#]],
         "echo Please run codex login 1>&2\r\nexit /b 1",
     );
-    let r_codex = CodexCliSource::from_codex_home(tmp.path().to_path_buf(), Arc::new(CliRunner::new()))
-        .with_program(codex_crash.program.to_string_lossy().into_owned())
-        .with_clock(Arc::new(FixedClock(fixed_time())))
-        .fetch();
+    let r_codex =
+        CodexCliSource::from_codex_home(tmp.path().to_path_buf(), Arc::new(CliRunner::new()))
+            .with_program(codex_crash.program.to_string_lossy().into_owned())
+            .with_clock(Arc::new(FixedClock(fixed_time())))
+            .fetch();
     assert_eq!(r_codex.error, Some(FetchError::NoCredentials));
 
     // Writing to a child that already exited with stderr returns ProcessExited (not WriteFailed).
@@ -1044,14 +1115,17 @@ fn codex_cli_source_continues_when_config_read_rejects_or_times_out() {
             &[],
             &[r#"{"id":2,"result":{"account":{"type":"chatgpt"},"requiresOpenaiAuth":true}}"#],
             &[r#"{"id":3,"error":{"code":-32601,"message":"method not found"}}"#],
-            &[r#"{"id":4,"result":{"rateLimits":{"limitId":"codex","primary":{"usedPercent":22,"windowDurationMins":300,"resetsAt":1798478142}}}}"#],
+            &[
+                r#"{"id":4,"result":{"rateLimits":{"limitId":"codex","primary":{"usedPercent":22,"windowDurationMins":300,"resetsAt":1798478142}}}}"#,
+            ],
         ],
         "",
     );
-    let r_err = CodexCliSource::from_codex_home(tmp.path().to_path_buf(), Arc::new(CliRunner::new()))
-        .with_program(rpc_err.program.to_string_lossy().into_owned())
-        .with_clock(Arc::new(FixedClock(fixed_time())))
-        .fetch();
+    let r_err =
+        CodexCliSource::from_codex_home(tmp.path().to_path_buf(), Arc::new(CliRunner::new()))
+            .with_program(rpc_err.program.to_string_lossy().into_owned())
+            .with_clock(Arc::new(FixedClock(fixed_time())))
+            .fetch();
     assert_eq!(r_err.error, None);
     assert_eq!(r_err.five_hour.unwrap().utilization_pct, 22.0);
 
@@ -1064,16 +1138,19 @@ fn codex_cli_source_continues_when_config_read_rejects_or_times_out() {
             &[],
             &[r#"{"id":2,"result":{"account":{"type":"chatgpt"},"requiresOpenaiAuth":true}}"#],
             &[],
-            &[r#"{"id":4,"result":{"rateLimits":{"limitId":"codex","primary":{"usedPercent":31,"windowDurationMins":300,"resetsAt":1798478142}}}}"#],
+            &[
+                r#"{"id":4,"result":{"rateLimits":{"limitId":"codex","primary":{"usedPercent":31,"windowDurationMins":300,"resetsAt":1798478142}}}}"#,
+            ],
         ],
         "",
     );
-    let r_timeout = CodexCliSource::from_codex_home(tmp.path().to_path_buf(), Arc::new(CliRunner::new()))
-        .with_program(cfg_timeout.program.to_string_lossy().into_owned())
-        .with_timeout(Duration::from_secs(10))
-        .with_config_read_timeout(Duration::from_millis(250))
-        .with_clock(Arc::new(FixedClock(fixed_time())))
-        .fetch();
+    let r_timeout =
+        CodexCliSource::from_codex_home(tmp.path().to_path_buf(), Arc::new(CliRunner::new()))
+            .with_program(cfg_timeout.program.to_string_lossy().into_owned())
+            .with_timeout(Duration::from_secs(10))
+            .with_config_read_timeout(Duration::from_millis(250))
+            .with_clock(Arc::new(FixedClock(fixed_time())))
+            .fetch();
     assert_eq!(r_timeout.error, None);
     assert_eq!(r_timeout.five_hour.unwrap().utilization_pct, 31.0);
 }

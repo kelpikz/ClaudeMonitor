@@ -10,6 +10,7 @@ members = [
 [workspace.package]
 version = "2.0.0-alpha.1"
 edition = "2024"
+rust-version = "1.95"
 license = "MIT"
 authors = ["ClaudeMonitor Contributors"]
 
@@ -60,11 +61,10 @@ insta = { version = "1", features = ["json"] }
 proptest = "1"
 tempfile = "3"
 
-# The release executable is made for a small size. `panic = "abort"` saves 2 MB, but a panic
-# then closes the application after the panic hook logs it: each `catch_unwind` works only in
-# debug and test builds. Remove that line to keep the application running after a panic.
+# Optimize the release executable for size while keeping `panic = "unwind"` so `catch_unwind`
+# fault isolation in `workers.rs`, `writer.rs`, and `bridge.rs` stays active in release builds.
 [profile.release]
-panic = "abort"
+panic = "unwind"
 opt-level = "z"
 lto = "fat"
 codegen-units = 1

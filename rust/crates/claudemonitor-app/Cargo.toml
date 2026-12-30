@@ -4,11 +4,16 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 
+[[bin]]
+name = "ClaudeMonitor"
+path = "src/main.rs"
+
 [dependencies]
 claudemonitor-core.workspace = true
 claudemonitor-sources.workspace = true
 claudemonitor-win.workspace = true
 chrono.workspace = true
+png.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 slint.workspace = true

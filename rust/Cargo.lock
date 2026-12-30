@@ -623,6 +623,7 @@ dependencies = [
  "claudemonitor-core",
  "claudemonitor-sources",
  "claudemonitor-win",
+ "png",
  "serde",
  "serde_json",
  "slint",
