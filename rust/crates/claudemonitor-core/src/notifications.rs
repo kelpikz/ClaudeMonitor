@@ -5,9 +5,9 @@ use std::collections::BTreeMap;
 use chrono::{DateTime, Duration, Utc};
 
 use crate::config::AlertsConfig;
-use crate::models::{NotificationEvent, ProviderId, Reading};
+use crate::models::{AllowanceKind, NotificationEvent, ProviderId, Reading};
 use crate::time::ResetsAt;
-use crate::view::remaining_pct_floor;
+use crate::view::{headline_window, remaining_pct_floor};
 
 /// Minimum remaining-percentage jump considered a window reset without a passed reset time.
 const SHARP_RESET_JUMP_PCT: f64 = 25.0;
@@ -57,17 +57,27 @@ pub fn is_in_quiet_hours(local_hm: (u8, u8), alerts: &AlertsConfig) -> bool {
 }
 
 #[derive(Debug, Clone, Default)]
-struct ProviderAlertState {
+struct WindowAlertState {
     previous_remaining: Option<f64>,
     previous_resets_at: Option<ResetsAt>,
     had_active_usage: bool,
 }
 
-/// Stateful per-provider tracker that emits desktop notifications on threshold
+/// Return the name of a window at the start of a sentence and inside a title.
+fn window_names(kind: AllowanceKind) -> (&'static str, &'static str) {
+    match kind {
+        AllowanceKind::FiveHour => ("5h", "5h"),
+        AllowanceKind::SevenDay => ("Weekly", "weekly"),
+    }
+}
+
+/// Stateful tracker that emits desktop notifications on threshold
 /// downward crossings and window resets while respecting quiet hours.
+///
+/// Each window has its own baseline, so a change from one window to the other is no alert.
 #[derive(Debug, Clone, Default)]
 pub struct NotificationTracker {
-    providers: BTreeMap<ProviderId, ProviderAlertState>,
+    windows: BTreeMap<(ProviderId, AllowanceKind), WindowAlertState>,
 }
 
 impl NotificationTracker {
@@ -76,9 +86,9 @@ impl NotificationTracker {
         Self::default()
     }
 
-    /// Drop the baseline of `provider`, so its next healthy reading starts a new one.
+    /// Drop the baselines of `provider`, so its next healthy reading starts a new one.
     pub fn forget(&mut self, provider: ProviderId) {
-        self.providers.remove(&provider);
+        self.windows.retain(|(owner, _), _| *owner != provider);
     }
 
     /// Evaluate `reading` and emit any notifications warranted at `local_hm`.
@@ -95,7 +105,7 @@ impl NotificationTracker {
         if reading.error.is_some() {
             return Vec::new();
         }
-        let Some(window) = &reading.five_hour else {
+        let Some((kind, window)) = headline_window(reading) else {
             return Vec::new();
         };
         if !window.utilization_pct.is_finite() {
@@ -105,7 +115,8 @@ impl NotificationTracker {
         let used = window.utilization_pct.clamp(0.0, 100.0);
         let current_remaining = (100.0 - used).clamp(0.0, 100.0);
         let shown_remaining = remaining_pct_floor(used);
-        let state = self.providers.entry(reading.provider).or_default();
+        let (sentence_name, title_name) = window_names(kind);
+        let state = self.windows.entry((reading.provider, kind)).or_default();
 
         let Some(prev_remaining) = state.previous_remaining else {
             state.previous_remaining = Some(current_remaining);
@@ -122,7 +133,7 @@ impl NotificationTracker {
                 events.push(NotificationEvent {
                     provider: reading.provider,
                     title: format!("{} usage below {threshold}%", reading.provider.label()),
-                    body: format!("5h usage has {shown_remaining}% remaining."),
+                    body: format!("{sentence_name} usage has {shown_remaining}% remaining."),
                 });
             }
         }
@@ -139,8 +150,8 @@ impl NotificationTracker {
         {
             events.push(NotificationEvent {
                 provider: reading.provider,
-                title: format!("{} 5h window reset", reading.provider.label()),
-                body: format!("5h allowance is back to {shown_remaining}% remaining."),
+                title: format!("{} {title_name} window reset", reading.provider.label()),
+                body: format!("{sentence_name} allowance is back to {shown_remaining}% remaining."),
             });
         }
 

@@ -10,7 +10,7 @@
   <p>
     <img src="https://img.shields.io/badge/platform-Windows%2010%2F11-0078D4?logo=windows&logoColor=white" alt="Windows 10/11" />
     <img src="https://img.shields.io/github/license/kelpikz/ClaudeMonitor" alt="MIT license" />
-    <img src="https://img.shields.io/badge/tests-323%20passing-2ea043" alt="323 tests passing" />
+    <img src="https://img.shields.io/badge/tests-335%20passing-2ea043" alt="335 tests passing" />
   </p>
 </div>
 

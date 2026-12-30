@@ -173,7 +173,7 @@ pub fn format_countdown_long(resets_at: Option<ResetsAt>, now: DateTime<Utc>) ->
     }
 }
 
-/// Format a compact reset countdown for the taskbar label (e.g. `2h 15m`, `12m`, `under a minute`).
+/// Format a compact reset countdown for the taskbar label (e.g. `3d 4h`, `2h 15m`, `12m`).
 pub fn format_countdown_compact(resets_at: Option<ResetsAt>, now: DateTime<Utc>) -> String {
     let Some(resets_at) = resets_at else {
         return "unknown".to_string();
@@ -181,7 +181,9 @@ pub fn format_countdown_compact(resets_at: Option<ResetsAt>, now: DateTime<Utc>)
     let seconds = (resets_at.0 - now).num_seconds().max(0);
     let hours = seconds / 3_600;
     let minutes = (seconds % 3_600) / 60;
-    if hours > 0 {
+    if hours >= 24 {
+        format!("{}d {}h", hours / 24, hours % 24)
+    } else if hours > 0 {
         format!("{hours}h {minutes}m")
     } else if minutes > 0 {
         format!("{minutes}m")

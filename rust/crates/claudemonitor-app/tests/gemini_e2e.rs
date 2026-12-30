@@ -6,7 +6,7 @@ mod protobuf_encoder;
 
 use std::collections::BTreeMap;
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use chrono::{DateTime, Duration, TimeZone, Utc};
@@ -14,13 +14,14 @@ use claudemonitor_app::inbox::Inbox;
 use claudemonitor_app::poll_cmd::run_poll_with_registry;
 use claudemonitor_app::runtime::{AppRuntime, EffectExecutor};
 use claudemonitor_app::settings_bridge::{ProjectFilter, project_rows};
-use claudemonitor_app::workers::{LogRoots, scan_local_usage};
+use claudemonitor_app::workers::{CliProcess, LogRoots, NudgeRequest, run_nudge, scan_local_usage};
 use claudemonitor_core::config::Config;
 use claudemonitor_core::models::{
-    IconColor, ProviderId, TaskbarLabelView, TrayView, UsageCardView,
+    IconColor, NudgeReason, ProviderId, TaskbarLabelView, TrayView, UsageCardView,
 };
 use claudemonitor_core::state::{AppState, Effect, Msg};
 use claudemonitor_core::time::Clock;
+use claudemonitor_sources::cli_runner::{CliProcessOutput, run_cli_process};
 use claudemonitor_sources::gemini::GeminiCliSource;
 use claudemonitor_sources::{CliRunner, ProviderRegistry, SessionHistoryStore};
 use protobuf_encoder::{
@@ -50,12 +51,28 @@ struct Screen {
     tray: Option<TrayView>,
     taskbar: Option<TaskbarLabelView>,
     card: Option<UsageCardView>,
-    nudges: usize,
+    nudges: Vec<Option<NudgeReason>>,
 }
 
-/// Runs real fetches and keeps the views that production code would draw.
+/// Runs the fake `agy` in place of the real one for a nudge.
+struct FakeAgy(PathBuf);
+
+impl CliProcess for FakeAgy {
+    fn run(
+        &self,
+        _provider: ProviderId,
+        _program: &str,
+        args: &[String],
+        timeout: std::time::Duration,
+    ) -> CliProcessOutput {
+        run_cli_process(&self.0.to_string_lossy(), args, timeout)
+    }
+}
+
+/// Runs real fetches and nudges, and keeps the views that production code would draw.
 struct ScreenExecutor {
     registry: Arc<ProviderRegistry>,
+    agy: FakeAgy,
     screen: Arc<Mutex<Screen>>,
 }
 
@@ -67,7 +84,23 @@ impl EffectExecutor for ScreenExecutor {
                 let source = self.registry.get(provider).expect("registered");
                 inbox.send(Msg::Fetched(source.fetch()));
             }
-            Effect::StartNudge { .. } => screen.nudges += 1,
+            Effect::StartNudge {
+                provider,
+                reason,
+                manual,
+                model,
+                effort,
+            } => {
+                screen.nudges.push(reason);
+                let request = NudgeRequest {
+                    provider,
+                    reason,
+                    manual,
+                    model,
+                    effort,
+                };
+                inbox.send(run_nudge(&request, &[], &self.agy, &FixedClock(now())));
+            }
             Effect::RenderTray(view) => screen.tray = Some(view),
             Effect::RenderTaskbar(view) => screen.taskbar = Some(view),
             Effect::RenderUsageCard(view) => screen.card = Some(view),
@@ -78,8 +111,7 @@ impl EffectExecutor for ScreenExecutor {
     fn sync_deadlines(&mut self, _deadlines: &BTreeMap<ProviderId, DateTime<Utc>>) {}
 }
 
-/// Run the app once against a fake `agy` that prints these texts, and return the screen and
-/// the result of the `poll` command.
+/// Run the app against a fake `agy` that prints these texts. See [`run_app`].
 fn show(stdout: &str, stderr: &str, exit_code: i32) -> (Screen, serde_json::Value, i32) {
     let dir = tempdir().unwrap();
     let path = |name: &str| dir.path().join(name);
@@ -91,12 +123,19 @@ fn show(stdout: &str, stderr: &str, exit_code: i32) -> (Screen, serde_json::Valu
         path("err.txt").display()
     );
     fs::write(path("agy.cmd"), script).unwrap();
+    run_app(dir.path())
+}
 
+/// Run the app once with the `agy.cmd` of this folder, and return the screen and the result
+/// of the `poll` command.
+fn run_app(dir: &Path) -> (Screen, serde_json::Value, i32) {
+    let program = dir.join("agy.cmd");
     let clock: Arc<dyn Clock> = Arc::new(FixedClock(now()));
     let mut registry = ProviderRegistry::new();
     registry.register(Arc::new(
         GeminiCliSource::new(Arc::new(CliRunner::new()))
-            .with_program(path("agy.cmd").to_string_lossy())
+            .with_program(program.to_string_lossy())
+            .with_log_file(dir.join("agy.log"))
             .with_clock(Arc::clone(&clock)),
     ));
     let registry = Arc::new(registry);
@@ -107,6 +146,7 @@ fn show(stdout: &str, stderr: &str, exit_code: i32) -> (Screen, serde_json::Valu
     let screen = Arc::new(Mutex::new(Screen::default()));
     let executor = ScreenExecutor {
         registry: Arc::clone(&registry),
+        agy: FakeAgy(program),
         screen: Arc::clone(&screen),
     };
     let mut runtime = AppRuntime::new(config, executor, clock, Arc::new(|| {}));
@@ -160,7 +200,75 @@ fn a_used_up_week_shows_zero_and_does_not_wake_gemini() {
     let tray = screen.tray.expect("tray");
     assert_eq!(tray.icon_color, IconColor::Red);
     assert_eq!(tray.badge_remaining_pct, Some(0));
-    assert_eq!(screen.nudges, 0);
+    assert_eq!(screen.nudges, []);
+    let card = screen.card.expect("card");
+    assert_eq!(card.providers[0].five_hour.remaining_pct, None);
+    assert_eq!(card.providers[0].seven_day.remaining_pct, Some(0));
+}
+
+#[test]
+fn an_account_with_only_a_weekly_limit_shows_it() {
+    let reply = usage_reply(
+        r#"{"id":"gemini-weekly","window":"weekly","remaining_fraction":0.44,"reset_time":"2027-01-02T14:00:00Z"}"#,
+    );
+    let (screen, poll, poll_code) = show(&reply, "", 0);
+    let tray = screen.tray.expect("tray");
+    assert_eq!(tray.badge_remaining_pct, Some(44));
+    assert_eq!(tray.tooltip, "Gemini  week 44% (3d 2h)");
+    let taskbar = screen.taskbar.expect("taskbar");
+    assert_eq!(taskbar.segments[0].text, "44% (3d 2h)");
+    assert_eq!(poll_code, 0);
+    assert!(poll["gemini"]["five_hour"].is_null());
+}
+
+/// Write a fake `agy` whose saved login is refused until a message was sent.
+///
+/// A message ends with `message_code`. Only the code 0 renews the login.
+fn write_agy_with_refused_login(dir: &Path, message_code: i32) {
+    let limits = usage_reply(r#"{"id":"gemini-5h","window":"5h","remaining_fraction":0.4}"#);
+    fs::write(dir.join("limits.json"), limits).unwrap();
+    let answer = r#"{"status":"SUCCESS","response":"Hello"}"#;
+    fs::write(dir.join("answer.json"), answer).unwrap();
+    let script = [
+        "@echo off",
+        "if \"%~3\"==\"usage\" goto usage",
+        &format!("if not {message_code}==0 exit /b {message_code}"),
+        "echo yes>\"%~dp0renewed.txt\"",
+        "type \"%~dp0answer.json\"",
+        "exit /b 0",
+        ":usage",
+        "if exist \"%~dp0renewed.txt\" goto limits",
+        "echo keyringAuth: loaded token, expired=true>\"%~2\"",
+        "echo Error: Please sign in to view account usage. 1>&2",
+        "exit /b 1",
+        ":limits",
+        "type \"%~dp0limits.json\"",
+        "exit /b 0",
+        "",
+    ]
+    .join("\r\n");
+    fs::write(dir.join("agy.cmd"), script).unwrap();
+}
+
+#[test]
+fn an_expired_token_is_renewed_with_one_message_and_the_limits_come_back() {
+    let dir = tempdir().unwrap();
+    write_agy_with_refused_login(dir.path(), 0);
+    let (screen, poll, _) = run_app(dir.path());
+    assert_eq!(screen.nudges, [Some(NudgeReason::RenewToken)]);
+    assert_eq!(screen.tray.expect("tray").badge_remaining_pct, Some(40));
+    assert!(poll["gemini"]["error"].is_null());
+}
+
+#[test]
+fn a_failed_renewal_shows_an_expired_token_and_waits_before_the_next_try() {
+    let dir = tempdir().unwrap();
+    write_agy_with_refused_login(dir.path(), 1);
+    let (screen, poll, _) = run_app(dir.path());
+    assert_eq!(screen.nudges, [Some(NudgeReason::RenewToken)]);
+    let taskbar = screen.taskbar.expect("taskbar");
+    assert_eq!(taskbar.segments[0].text, "token expired");
+    assert_eq!(poll["gemini"]["error"], "token_expired");
 }
 
 #[test]
@@ -168,7 +276,7 @@ fn an_unused_five_hour_window_is_not_woken_by_default() {
     let reply = usage_reply(r#"{"id":"gemini-5h","window":"5h","remaining_fraction":1}"#);
     let (screen, _, _) = show(&reply, "", 0);
     assert_eq!(screen.tray.expect("tray").badge_remaining_pct, Some(100));
-    assert_eq!(screen.nudges, 0, "a wake would use real allowance");
+    assert_eq!(screen.nudges, [], "a wake would use real allowance");
 }
 
 #[test]
@@ -187,6 +295,7 @@ fn failures_show_the_matching_text() {
         assert_eq!(screen.taskbar.expect("taskbar").segments[0].text, label);
         assert_eq!(poll["gemini"]["error"], error);
         assert_eq!(poll_code, 1);
+        assert_eq!(screen.nudges, [], "a message cannot repair this");
     }
 }
 

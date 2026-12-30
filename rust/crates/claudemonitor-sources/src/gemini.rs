@@ -1,6 +1,6 @@
 //! Gemini usage source: runs `agy usage --json` (Antigravity CLI 1.5.22 or later), as T3 Code does.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -66,19 +66,13 @@ pub fn parse_gemini_usage(stdout: &str) -> Result<UsageWindows, FetchError> {
 
     let mut five_hour = None;
     let mut seven_day = None;
-    let mut is_five_hour_disabled = false;
-    for bucket in gemini_buckets {
-        let is_disabled = bucket["disabled"] == true;
+    // The five-hour bucket is disabled when the week is used up.
+    for bucket in gemini_buckets.filter(|bucket| bucket["disabled"] != true) {
         match bucket["window"].as_str() {
-            Some("5h") if is_disabled => is_five_hour_disabled = true,
             Some("5h") => five_hour = parse_bucket(bucket)?,
-            Some("weekly") if !is_disabled => seven_day = parse_bucket(bucket)?,
+            Some("weekly") => seven_day = parse_bucket(bucket)?,
             _ => {}
         }
-    }
-    // The five-hour limit is off when the week is used up, so the weekly limit decides.
-    if is_five_hour_disabled {
-        five_hour.clone_from(&seven_day);
     }
     if five_hour.is_none() && seven_day.is_none() {
         return Err(FetchError::NoData);
@@ -93,8 +87,10 @@ fn parse_bucket(bucket: &Value) -> Result<Option<UsageWindow>, FetchError> {
         return Ok(None);
     }
     let remaining = remaining.as_f64().ok_or(FetchError::BadResponse)?;
+    // Without the rounding, 0.44 left becomes 43.99% left and shows as 43%.
+    let used_pct = ((1.0 - remaining) * 1e8).round() / 1e6;
     Ok(Some(UsageWindow {
-        utilization_pct: ((1.0 - remaining) * 100.0).clamp(0.0, 100.0),
+        utilization_pct: used_pct.clamp(0.0, 100.0),
         resets_at: parse_reset_time(&bucket["reset_time"])?,
     }))
 }
@@ -115,7 +111,15 @@ fn parse_reset_time(value: &Value) -> Result<Option<ResetsAt>, FetchError> {
 pub fn classify_gemini_error(detail: &str) -> FetchError {
     let detail = detail.to_ascii_lowercase();
     let has_any = |parts: &[&str]| parts.iter().any(|part| detail.contains(part));
-    if has_any(&["sign in", "not signed in", "not logged in"]) {
+    if has_any(&[
+        "invalid_grant",
+        "unauthorized",
+        "unauthenticated",
+        "token has expired",
+        "token expired",
+    ]) {
+        FetchError::TokenExpired
+    } else if has_any(&["sign in", "not signed in", "not logged in"]) {
         FetchError::NoCredentials
     } else if has_any(&["unexpected argument", "unknown command"]) {
         FetchError::BadResponse
@@ -134,6 +138,23 @@ pub fn classify_gemini_error(detail: &str) -> FetchError {
         FetchError::Offline
     } else {
         FetchError::Unknown
+    }
+}
+
+/// Find out from the log of `agy` why it asked for a login.
+///
+/// `agy` prints the same text without a login and when Google refuses the saved login. Only
+/// its log says that it had a saved login, which one message can renew.
+pub fn login_error_from_log(log: &str) -> FetchError {
+    let refresh_failure = log
+        .lines()
+        .find(|line| line.contains("token refresh failed"))
+        .map(classify_gemini_error);
+    match refresh_failure {
+        Some(error @ (FetchError::Offline | FetchError::Timeout)) => error,
+        Some(_) => FetchError::TokenExpired,
+        None if log.contains("Auth: loaded token") => FetchError::TokenExpired,
+        None => FetchError::NoCredentials,
     }
 }
 
@@ -178,6 +199,7 @@ pub fn extract_gemini_default_model(settings_json: &str) -> String {
 pub struct GeminiCliSource {
     program: String,
     timeout: Duration,
+    log_file: PathBuf,
     clock: Arc<dyn Clock>,
     cli_runner: Arc<CliRunner>,
 }
@@ -188,6 +210,7 @@ impl GeminiCliSource {
         Self {
             program: DEFAULT_GEMINI_PROGRAM.to_string(),
             timeout: DEFAULT_GEMINI_TIMEOUT,
+            log_file: std::env::temp_dir().join(PROBE_LOG_FILE_NAME),
             clock: Arc::new(SystemClock),
             cli_runner,
         }
@@ -205,10 +228,40 @@ impl GeminiCliSource {
         self
     }
 
+    /// Override the log file of the checks (used by tests).
+    pub fn with_log_file(mut self, log_file: impl Into<PathBuf>) -> Self {
+        self.log_file = log_file.into();
+        self
+    }
+
     /// Inject a fixed clock (used by tests).
     pub fn with_clock(mut self, clock: Arc<dyn Clock>) -> Self {
         self.clock = clock;
         self
+    }
+
+    /// Run one check with a new log file, and return the limits or the error.
+    fn check_usage(&self) -> Result<UsageWindows, FetchError> {
+        self.cli_runner.with_provider_lock(ProviderId::Gemini, || {
+            // The log must tell about this check only. It is normal that no old log exists.
+            let _ = std::fs::remove_file(&self.log_file);
+            let output = run_cli_process_with_env(
+                &self.program,
+                &gemini_usage_args(&self.log_file),
+                &gemini_probe_env_changes(),
+                self.timeout,
+            );
+            read_usage_output(&output).map_err(|error| match error {
+                FetchError::NoCredentials => self.login_error(),
+                other => other,
+            })
+        })
+    }
+
+    /// Read the log of the last check to find out why `agy` asked for a login.
+    fn login_error(&self) -> FetchError {
+        let log = std::fs::read(&self.log_file).unwrap_or_default();
+        login_error_from_log(&String::from_utf8_lossy(&log))
     }
 }
 
@@ -218,16 +271,7 @@ impl ReadingSource for GeminiCliSource {
     }
 
     fn fetch(&self) -> Reading {
-        let args = gemini_usage_args(&std::env::temp_dir().join(PROBE_LOG_FILE_NAME));
-        let output = self.cli_runner.with_provider_lock(ProviderId::Gemini, || {
-            run_cli_process_with_env(
-                &self.program,
-                &args,
-                &gemini_probe_env_changes(),
-                self.timeout,
-            )
-        });
-        let (windows, error) = match read_usage_output(&output) {
+        let (windows, error) = match self.check_usage() {
             Ok(windows) => (windows, None),
             Err(error) => ((None, None), Some(error)),
         };

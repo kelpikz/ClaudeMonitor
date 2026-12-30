@@ -12,6 +12,7 @@ use std::time::Duration;
 use chrono::{DateTime, TimeZone, Utc};
 use claudemonitor_core::models::{FetchError, ProviderId, Reading, UsageWindow};
 use claudemonitor_core::time::{Clock, ObservedAt, ResetsAt};
+use claudemonitor_core::view::remaining_pct_floor;
 use claudemonitor_sources::gemini::{
     GeminiCliSource, classify_gemini_error, extract_gemini_default_model, gemini_probe_env_changes,
     gemini_usage_args, parse_gemini_usage,
@@ -96,6 +97,7 @@ fn write_fake_agy(dir: &Path, stdout: &str, stderr: &str, code: i32) -> PathBuf 
 fn source_for(program: &Path) -> GeminiCliSource {
     GeminiCliSource::new(Arc::new(CliRunner::new()))
         .with_program(program.to_string_lossy())
+        .with_log_file(program.with_file_name("agy.log"))
         .with_clock(Arc::new(FixedClock(now())))
 }
 
@@ -156,6 +158,49 @@ fn cli_failures_become_the_matching_error() {
     }
 }
 
+/// Write a fake `agy.cmd` that asks for a login. It also writes `log_line` to its log file.
+fn write_signed_out_agy(dir: &Path, log_line: Option<&str>) -> PathBuf {
+    let write_log = log_line.map_or(String::new(), |line| format!("echo {line}>\"%~2\"\r\n"));
+    let script = format!(
+        "@echo off\r\n{write_log}echo Error: Please sign in to view account usage. 1>&2\r\nexit /b 1\r\n"
+    );
+    let path = dir.join("agy.cmd");
+    fs::write(&path, script).unwrap();
+    path
+}
+
+#[test]
+fn a_refused_saved_login_is_an_expired_token_and_no_login_is_not() {
+    // `agy` prints the same text for both. Only its log says that it had a saved login.
+    let saved = "I1230 keyring.go:69] keyringAuth: loaded token, expiry=2026-12-30 expired=true";
+    let refused = "W1230 token refresh failed: oauth2: invalid_grant";
+    let offline =
+        "W1230 token refresh failed: dial tcp: lookup oauth2.googleapis.com: no such host";
+    let none = "E1230 errorreport.go:271] You are not logged into Antigravity.";
+    for (log_line, expected) in [
+        (Some(saved), FetchError::TokenExpired),
+        (Some(refused), FetchError::TokenExpired),
+        (Some(offline), FetchError::Offline),
+        (Some(none), FetchError::NoCredentials),
+        (None, FetchError::NoCredentials),
+    ] {
+        let dir = tempdir().unwrap();
+        let program = write_signed_out_agy(dir.path(), log_line);
+        let reading = source_for(&program).fetch();
+        assert_eq!(reading.error, Some(expected), "{log_line:?}");
+    }
+}
+
+#[test]
+fn the_log_of_an_earlier_check_is_not_used() {
+    let dir = tempdir().unwrap();
+    let program = write_signed_out_agy(dir.path(), None);
+    let old_log = "keyringAuth: loaded token, expired=false";
+    fs::write(dir.path().join("agy.log"), old_log).unwrap();
+    let reading = source_for(&program).fetch();
+    assert_eq!(reading.error, Some(FetchError::NoCredentials));
+}
+
 #[test]
 fn a_slow_or_missing_cli_is_an_error_and_not_a_panic() {
     let dir = tempdir().unwrap();
@@ -173,13 +218,27 @@ fn a_slow_or_missing_cli_is_an_error_and_not_a_panic() {
 // ----- limits: parser -----
 
 #[test]
-fn a_disabled_five_hour_limit_shows_the_weekly_limit() {
+fn a_whole_percentage_is_not_shown_one_lower() {
+    // `1.0 - 0.44` is a little more than 0.56, which must not become 43% left.
+    for percent in 0..=100_u8 {
+        let reply = format!(
+            r#"{{"status":"SUCCESS","command":{{"name":"usage","data":{{"groups":[{{"buckets":[{{"id":"gemini-5h","window":"5h","remaining_fraction":{}}}]}}]}}}}}}"#,
+            f64::from(percent) / 100.0
+        );
+        let (five_hour, _) = parse_gemini_usage(&reply).unwrap();
+        let shown = remaining_pct_floor(five_hour.unwrap().utilization_pct);
+        assert_eq!(shown, percent);
+    }
+}
+
+#[test]
+fn a_disabled_five_hour_limit_leaves_only_the_weekly_limit() {
     // `agy` turns the 5-hour bucket off when the week is used up, and still says "100% left".
     let disabled = json!({"id": "gemini-5h", "window": "5h", "remaining_fraction": 1.0,
                           "disabled": true});
     let used_up = window(100.0, weekly_reset());
     let parsed = parse_gemini_usage(&usage_reply(json!([disabled, weekly(0.0)])));
-    assert_eq!(parsed, Ok((Some(used_up.clone()), Some(used_up))));
+    assert_eq!(parsed, Ok((None, Some(used_up))));
 
     let alone = parse_gemini_usage(&usage_reply(json!([disabled])));
     assert_eq!(alone, Err(FetchError::NoData));
@@ -257,6 +316,12 @@ fn command_environment_errors_and_default_model_unit_rules() {
         ("429 Too Many Requests", FetchError::RateLimited),
         ("dial tcp: lookup host: no such host", FetchError::Offline),
         ("context deadline exceeded", FetchError::Timeout),
+        ("oauth2: \"invalid_grant\"", FetchError::TokenExpired),
+        ("401 Unauthorized", FetchError::TokenExpired),
+        (
+            "Your token has expired. Please sign in.",
+            FetchError::TokenExpired,
+        ),
         ("something new", FetchError::Unknown),
     ] {
         assert_eq!(classify_gemini_error(text), expected, "{text}");
