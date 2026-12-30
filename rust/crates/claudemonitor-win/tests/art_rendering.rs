@@ -295,6 +295,13 @@ fn taskbar_label_renders_stacked_rows_at_100_and_125_dpi_in_light_and_dark() {
     assert!(dark96.encode_png().expect("dark96 PNG").len() > 64);
     assert!(light120.encode_png().expect("light120 PNG").len() > 64);
 
+    // Windows sends the mouse through pixels with an alpha of 0, so no pixel may have it.
+    let background = [dark96.pixels[3], light120.pixels[3]];
+    assert_eq!(background, [1, 1], "the background must stay invisible");
+    for label in [&dark96, &light96, &dark120, &light120] {
+        assert!(label.pixels.as_chunks::<4>().0.iter().all(|px| px[3] > 0));
+    }
+
     // Empty label produces a valid minimal transparent bitmap without error.
     let empty_view = TaskbarLabelView {
         segments: vec![],

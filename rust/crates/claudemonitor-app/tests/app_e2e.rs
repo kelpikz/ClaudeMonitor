@@ -14,13 +14,14 @@ use claudemonitor_app::runtime::{AppRuntime, EffectExecutor};
 use claudemonitor_app::settings_bridge::{
     PendingSettings, ProjectFilter, SettingsError, project_rows, taskbar_status_text,
 };
+use claudemonitor_app::surfaces::{CardRender, CardToggle};
 use claudemonitor_app::timer::{ScheduleTimer, poll_deadlines};
 use claudemonitor_app::workers::{self, CliProcess, LogRoots, NudgeRequest};
 use claudemonitor_core::cli_command::{cli_arguments, format_command_line};
 use claudemonitor_core::config::Config;
 use claudemonitor_core::models::{
     AllowanceFilter, AllowanceKind, AllowancePeriod, EffortLevel, FetchError, NudgeReason,
-    ProviderId, Reading, Rect, SurfaceFailureReason, SurfaceId, UsageWindow,
+    ProviderId, Reading, Rect, SurfaceFailureReason, SurfaceId, UsageCardView, UsageWindow,
 };
 use claudemonitor_core::placement::place_taskbar_label;
 use claudemonitor_core::state::{AppState, Effect, Msg};
@@ -1246,4 +1247,68 @@ fn a_burst_of_display_changes_gives_one_early_stale_check() {
             .recv_timeout(StdDuration::from_millis(300))
             .is_err()
     );
+}
+
+// ---------------------------------------------------------------------------------------------
+// Hover over the taskbar label
+// ---------------------------------------------------------------------------------------------
+
+/// The usage card that `effects` draws, if there is one.
+fn drawn_card(effects: Vec<Effect>) -> Option<UsageCardView> {
+    effects.into_iter().find_map(|effect| match effect {
+        Effect::RenderUsageCard(view) => Some(view),
+        _ => None,
+    })
+}
+
+#[test]
+fn hovering_the_label_shows_current_data_of_every_provider_until_the_pointer_leaves() {
+    let clock = FakeClock::at(t0());
+    let mut runtime = runtime_with(both_providers_config(), &clock);
+    let card = CardToggle::default();
+    runtime.dispatch(Msg::Tick);
+    runtime.dispatch(Msg::Fetched(ok_reading(
+        ProviderId::Claude,
+        t0(),
+        3.0,
+        40.0,
+    )));
+    runtime.dispatch(Msg::Fetched(err_reading(
+        ProviderId::Codex,
+        t0(),
+        FetchError::NoCredentials,
+        401,
+        None,
+    )));
+
+    clock.advance(30);
+    let msg = card.on_hover_start().expect("a hover opens the card");
+    let view = drawn_card(runtime.dispatch(msg)).expect("card");
+    assert_eq!(card.on_render(), CardRender::Preview);
+    let claude = &view.providers[0];
+    assert_eq!(claude.five_hour.remaining_pct, Some(97));
+    assert_eq!(claude.seven_day.remaining_pct, Some(60));
+    assert!(
+        claude.last_updated_label.contains("30s"),
+        "the age is counted at the hover: {}",
+        claude.last_updated_label
+    );
+    let codex = &view.providers[1];
+    assert_eq!(codex.five_hour.remaining_pct, None);
+    assert!(codex.error_summary.is_some());
+
+    // A new reading is drawn into the open preview.
+    let refreshed = drawn_card(runtime.dispatch(Msg::Fetched(ok_reading(
+        ProviderId::Claude,
+        clock.now(),
+        10.0,
+        41.0,
+    ))))
+    .expect("refreshed card");
+    assert_eq!(card.on_render(), CardRender::Update);
+    assert_eq!(refreshed.providers[0].five_hour.remaining_pct, Some(90));
+
+    let msg = card.on_hover_end().expect("leaving closes the card");
+    assert_eq!(drawn_card(runtime.dispatch(msg)), None);
+    assert!(!runtime.state().card_open);
 }

@@ -34,7 +34,7 @@ ClaudeMonitor is a native Windows system-tray app written in Rust that tracks yo
 ## Features
 
 - **Tray icon with `%` remaining badge:** Colored by the most severe state across enabled providers and windows, showing the remaining percentage on whichever limit will exhaust first.
-- **Left-click Usage Card:** Fluent Direct2D flyout anchored to the clicked monitor showing 5-hour and 7-day progress bars, reset times, a marker on the limiting window, and a burn-rate forecast (`"Empty at ..."` or `"Lasts until reset"`).
+- **Left-click Usage Card:** Fluent Direct2D flyout anchored to the clicked monitor showing 5-hour and 7-day progress bars, reset times, a marker on the limiting window, and a burn-rate forecast (`"Empty at ..."` or `"Lasts until reset"`). Rest the pointer on the taskbar label to see the same card.
 - **Stacked taskbar usage label:** Per-pixel alpha Direct2D/DirectWrite label embedded in the Windows taskbar with automatic sibling-widget avoidance (such as TrafficMonitor) and Explorer-restart recovery.
 - **Desktop alerts & quiet hours:** Configurable low-limit thresholds, window-reset alerts, and local quiet hours.
 - **Lean CLI auto-refresh:** On by default for each enabled provider — automatically renews expired tokens and wakes idle 5-hour windows with a small CLI request (which counts toward your allowance). For Gemini, the idle wake is off by default because each Antigravity CLI run uses more allowance. Turn either switch off or customize model, effort, and cooldown in **Settings…** → **Providers**, or use **Copy command** and **Run now**.

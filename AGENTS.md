@@ -52,6 +52,7 @@ rust/
       bridge.rs           — Win32 HWND message bridge + panic-isolated callbacks
       tray_icon_art.rs    — rounded status tile with `% left` badge + straight-alpha OwnedHicon
       tray.rs             — native Shell_NotifyIconW tray icon (TaskbarCreated recovery, menu, balloon alerts)
+      hover.rs            — reports when the pointer rests on a window and when it leaves (TrackMouseEvent)
       label_art.rs        — per-pixel alpha taskbar label renderer (at most two providers per column)
       taskbar.rs          — Shell_TrayWnd child taskbar label with Explorer-restart recovery & failure isolation
       card_art.rs         — Fluent Direct2D usage card renderer (bars, limiting mark, burn-rate forecast)
@@ -167,6 +168,7 @@ A nudge only needs one authenticated request, so `cli_command.rs` strips tools, 
 
 - **Tray `HICON` uses straight-alpha BGRA** (`bitmap.to_bgra_straight()`). Empirical `CreateIconIndirect` + `DrawIconEx` testing proved Windows multiplies RGB by alpha itself; premultiplied pixels cause dark fringes.
 - **Taskbar label & usage card use per-pixel alpha** (`UpdateLayeredWindow` with premultiplied BGRA from Direct2D and grayscale text antialiasing so ClearType never fringes against transparent taskbars).
+- **The label background has an alpha of 1/255, not 0**: Windows sends the mouse through pixels with an alpha of 0, and then a hover between the letters does not open the usage card.
 - **Executable resources (`build.rs`)**: `claudemonitor-app` builds `ClaudeMonitor.exe` with `claudemonitor.manifest` (Windows 8–11 `supportedOS` + `PerMonitorV2`), `rust/assets/ClaudeMonitor.ico`, and `VS_VERSION_INFO` compiled via Windows SDK `rc.exe`. `SettingsWindow` embeds `rust/assets/app_icon.png` via `app_icon.rs`.
 - **Static CRT linking (`+crt-static`)**: `rust/cargo-msvc.cmd` and `rust/.cargo/config.toml` enable `-C target-feature=+crt-static` on `x86_64-pc-windows-msvc` so `ClaudeMonitor.exe` never depends on `VCRUNTIME140.dll`.
 - **Keep `panic = "unwind"` in `[profile.release]`**: `workers.rs`, `writer.rs`, and `bridge.rs` rely on `catch_unwind` to isolate surface and background worker panics without killing the tray app.

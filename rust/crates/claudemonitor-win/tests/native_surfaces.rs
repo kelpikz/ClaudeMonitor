@@ -5,6 +5,7 @@
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
+use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::Duration as StdDuration;
 
 use chrono::{Duration, TimeZone, Utc};
@@ -22,18 +23,29 @@ use claudemonitor_win::taskbar::{
 use claudemonitor_win::tray::{
     TrayAction, TrayMenuState, TraySurface, WM_TRAY_CALLBACK, clamp_tooltip,
 };
-use claudemonitor_win::usage_card::{UsageCardSurface, anchor_card_rect};
-use windows::Win32::Foundation::{HWND, RECT};
+use claudemonitor_win::usage_card::{UsageCardSurface, anchor_card_rect, top_center};
+use windows::Win32::Foundation::{HWND, POINT, RECT};
+use windows::Win32::UI::Controls::{WM_MOUSEHOVER, WM_MOUSELEAVE};
 use windows::Win32::UI::HiDpi::{
     DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetThreadDpiAwarenessContext,
 };
+use windows::Win32::UI::Input::KeyboardAndMouse::GetActiveWindow;
 use windows::Win32::UI::WindowsAndMessaging::{
     DestroyWindow, GetForegroundWindow, GetWindowRect, IsWindowVisible, SendMessageW, WA_INACTIVE,
     WM_ACTIVATE, WM_DISPLAYCHANGE, WM_DPICHANGED, WM_KEYDOWN, WM_LBUTTONUP, WM_SETTINGCHANGE,
-    WM_TIMER,
+    WM_TIMER, WindowFromPoint,
 };
 
 const VK_ESCAPE: usize = 0x1B;
+
+/// Held by each test that shows a card. The desktop has only one focus, and tests run in
+/// parallel.
+static DESKTOP_FOCUS: Mutex<()> = Mutex::new(());
+
+/// Wait until no other test shows a card. A test that failed does not block the next one.
+fn own_desktop_focus() -> MutexGuard<'static, ()> {
+    DESKTOP_FOCUS.lock().unwrap_or_else(PoisonError::into_inner)
+}
 
 /// Make this test thread see physical pixels, as the real application does.
 fn use_physical_pixels() {
@@ -293,6 +305,7 @@ fn usage_card_anchoring_keeps_card_inside_work_area() {
 
 #[test]
 fn usage_card_surface_renders_and_auto_dismisses_on_escape_and_deactivate() {
+    let _focus = own_desktop_focus();
     let close_count = Rc::new(RefCell::new(0usize));
     let close_cb = Rc::clone(&close_count);
 
@@ -536,6 +549,7 @@ fn tray_reports_theme_display_and_dpi_broadcasts() {
 
 #[test]
 fn a_card_refresh_keeps_its_place_and_does_not_take_focus() {
+    let _focus = own_desktop_focus();
     let mut card = UsageCardSurface::new(|| {}).expect("create UsageCardSurface");
     let view = sample_card_view();
 
@@ -574,6 +588,7 @@ fn a_card_refresh_keeps_its_place_and_does_not_take_focus() {
 
 #[test]
 fn card_remembers_a_dismissal_by_the_user_only() {
+    let _focus = own_desktop_focus();
     let mut card = UsageCardSurface::new(|| {}).expect("create UsageCardSurface");
     let view = sample_card_view();
     let long = StdDuration::from_secs(60);
@@ -596,4 +611,105 @@ fn card_remembers_a_dismissal_by_the_user_only() {
         std::thread::sleep(StdDuration::from_millis(5));
         assert!(!card.recently_dismissed(StdDuration::from_millis(1)));
     }
+}
+
+/// Send one mouse message without parameters to `hwnd` and wait for the answer.
+fn send_mouse(hwnd: HWND, msg: u32) {
+    unsafe { SendMessageW(hwnd, msg, None, None) };
+}
+
+#[test]
+fn the_label_reports_when_a_hover_starts_and_ends() {
+    use_physical_pixels();
+    if discover_taskbar_geometry(None).is_err() {
+        return;
+    }
+    let mut surface = TaskbarLabelSurface::new(Box::new(|taskbar, tray, w, h, _| {
+        Ok(slot_left_of_tray(taskbar, tray, w, h, 0))
+    }))
+    .expect("create surface");
+    let hovers = Rc::new(RefCell::new(Vec::new()));
+    let hovers_cb = Rc::clone(&hovers);
+    surface.set_on_hover(move |hovering| hovers_cb.borrow_mut().push(hovering));
+    assert_eq!(surface.screen_rect(), None, "a hidden label has no place");
+    let view = sample_label_view();
+    surface.apply(&view, true, ThemeMode::Dark).expect("shown");
+    let hwnd = surface.window_handle().hwnd();
+    assert_eq!(surface.screen_rect(), Some(screen_rect(hwnd)));
+
+    send_mouse(hwnd, WM_MOUSELEAVE);
+    assert_eq!(*hovers.borrow(), Vec::<bool>::new(), "nothing had started");
+    send_mouse(hwnd, WM_MOUSEHOVER);
+    send_mouse(hwnd, WM_MOUSEHOVER);
+    assert_eq!(*hovers.borrow(), vec![true]);
+    send_mouse(hwnd, WM_MOUSELEAVE);
+    assert_eq!(*hovers.borrow(), vec![true, false]);
+
+    // A label that disappears below the pointer ends the hover too.
+    send_mouse(hwnd, WM_MOUSEHOVER);
+    surface.hide();
+    assert_eq!(*hovers.borrow(), vec![true, false, true, false]);
+
+    // The same is true when Explorer destroys it, and the new window reports hovers again.
+    surface.apply(&view, true, ThemeMode::Dark).expect("shown");
+    send_mouse(hwnd, WM_MOUSEHOVER);
+    unsafe { DestroyWindow(hwnd) }.expect("destroy label window");
+    surface.apply(&view, true, ThemeMode::Dark).expect("again");
+    assert_eq!(hovers.borrow()[4..], [true, false]);
+    send_mouse(surface.window_handle().hwnd(), WM_MOUSEHOVER);
+    assert_eq!(hovers.borrow().last(), Some(&true));
+}
+
+#[test]
+fn the_whole_label_rectangle_gets_the_mouse() {
+    use_physical_pixels();
+    if discover_taskbar_geometry(None).is_err() {
+        return;
+    }
+    // Far from the tray, so a label of a running app does not cover this one.
+    let mut surface = TaskbarLabelSurface::new(Box::new(|taskbar, tray, w, h, _| {
+        Ok(slot_left_of_tray(taskbar, tray, w, h, 600))
+    }))
+    .expect("create surface");
+    surface
+        .apply(&sample_label_view(), true, ThemeMode::Dark)
+        .expect("shown");
+    let rect = surface.screen_rect().expect("visible label");
+    for (x, y) in [
+        (rect.left + 1, rect.top + 1),
+        (rect.right - 2, rect.bottom - 2),
+        ((rect.left + rect.right) / 2, rect.top + 1),
+    ] {
+        let hit = unsafe { WindowFromPoint(POINT { x, y }) };
+        assert_eq!(hit, surface.window_handle().hwnd(), "at {x},{y}");
+    }
+}
+
+#[test]
+fn a_card_preview_opens_above_the_label_without_taking_focus() {
+    let _focus = own_desktop_focus();
+    use_physical_pixels();
+    let label = Rect::new(700, 900, 900, 940);
+    assert_eq!(top_center(label), (800, 900));
+
+    let mut card = UsageCardSurface::new(|| {}).expect("create UsageCardSurface");
+    let hwnd = card.window_handle().hwnd();
+    card.preview(&sample_card_view(), top_center(label), ThemeMode::Dark)
+        .expect("preview");
+
+    assert!(card.is_visible());
+    assert!(unsafe { IsWindowVisible(hwnd) }.as_bool());
+    assert_ne!(unsafe { GetActiveWindow() }, hwnd);
+    assert!(screen_rect(hwnd).bottom <= label.top);
+    card.hide();
+    assert!(!card.is_visible());
+
+    card.show(
+        &sample_card_view(),
+        Some(top_center(label)),
+        ThemeMode::Dark,
+    )
+    .expect("clicked card");
+    assert_eq!(unsafe { GetActiveWindow() }, hwnd, "a click does activate");
+    card.hide();
 }

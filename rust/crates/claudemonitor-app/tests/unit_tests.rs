@@ -714,6 +714,48 @@ fn the_click_that_dismissed_the_card_does_not_open_it_again() {
 }
 
 #[test]
+fn hovering_the_label_previews_the_card_until_the_pointer_leaves() {
+    let card = CardToggle::default();
+    assert_eq!(card.on_hover_start(), Some(Msg::OpenCard));
+    assert_eq!(card.on_render(), CardRender::Preview);
+    assert_eq!(card.on_render(), CardRender::Update);
+    assert_eq!(card.on_hover_end(), Some(Msg::CloseCard));
+    assert!(!card.is_open());
+    assert_eq!(card.on_render(), CardRender::Skip);
+}
+
+#[test]
+fn a_pointer_that_leaves_before_the_first_drawing_shows_no_card() {
+    let card = CardToggle::default();
+    card.on_hover_start();
+    assert_eq!(card.on_hover_end(), Some(Msg::CloseCard));
+    assert_eq!(card.on_render(), CardRender::Skip);
+}
+
+#[test]
+fn hovering_the_label_leaves_a_clicked_card_open() {
+    let card = CardToggle::default();
+    card.on_click(false);
+    assert_eq!(card.on_hover_start(), None);
+    assert_eq!(card.on_hover_end(), None);
+    assert_eq!(card.on_render(), CardRender::Show);
+    assert_eq!(card.on_hover_start(), None);
+    assert_eq!(card.on_hover_end(), None);
+    assert!(card.is_open());
+}
+
+#[test]
+fn a_tray_click_after_a_preview_opens_the_card() {
+    let card = CardToggle::default();
+    card.on_hover_start();
+    card.on_render();
+    card.on_hover_end();
+    assert_eq!(card.on_hover_end(), None, "the preview ends only once");
+    assert_eq!(card.on_click(false), Some(Msg::OpenCard));
+    assert_eq!(card.on_render(), CardRender::Show);
+}
+
+#[test]
 fn the_chart_gets_more_pixels_on_a_high_dpi_monitor() {
     assert_eq!(chart_canvas_size(96), (740, 260));
     assert_eq!(chart_canvas_size(144), (1110, 390));

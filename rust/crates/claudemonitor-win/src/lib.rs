@@ -6,6 +6,7 @@ pub mod chart_art;
 pub mod d2d;
 pub mod dpi;
 pub mod error;
+pub mod hover;
 pub mod label_art;
 pub mod platform;
 pub mod taskbar;

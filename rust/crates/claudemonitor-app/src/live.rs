@@ -11,8 +11,8 @@ use std::time::Duration;
 
 use chrono::{DateTime, Utc};
 use claudemonitor_core::models::{
-    AllowanceFilter, AllowanceObservation, AllowanceReport, ProviderId, SurfaceId,
-    TaskbarLabelView, ThemeMode, TrayView, UsageCardView,
+    AllowanceFilter, AllowanceObservation, AllowanceReport, ProviderId, SurfaceFailureReason,
+    SurfaceId, TaskbarLabelView, ThemeMode, TrayView, UsageCardView,
 };
 use claudemonitor_core::placement::place_taskbar_label;
 use claudemonitor_core::state::{AppState, Effect, Msg};
@@ -28,7 +28,7 @@ use claudemonitor_win::error::WinError;
 use claudemonitor_win::platform::{AutostartManager, copy_text_to_clipboard};
 use claudemonitor_win::taskbar::TaskbarLabelSurface;
 use claudemonitor_win::tray::{TrayAction, TrayMenuState, TraySurface};
-use claudemonitor_win::usage_card::UsageCardSurface;
+use claudemonitor_win::usage_card::{UsageCardSurface, top_center};
 
 use crate::inbox::Inbox;
 use crate::runtime::EffectExecutor;
@@ -102,7 +102,7 @@ impl LiveEffectExecutor {
         let tray = create_tray(&inbox, &card_toggle, &usage_card, timer.handle());
 
         let taskbar_health = Rc::new(SurfaceHealth::new(SurfaceId::TaskbarLabel));
-        let taskbar = create_taskbar(&inbox, &taskbar_health);
+        let taskbar = create_taskbar(&inbox, &taskbar_health, &card_toggle);
 
         let write_targets = Arc::new(WriteTargets {
             config_store,
@@ -269,7 +269,7 @@ impl LiveEffectExecutor {
     fn render_taskbar(&mut self, view: &TaskbarLabelView, state: &AppState, inbox: &Inbox) {
         if self.taskbar.is_none() {
             // It could not be created before. A failure is reported again by this call.
-            self.taskbar = create_taskbar(inbox, &self.taskbar_health);
+            self.taskbar = create_taskbar(inbox, &self.taskbar_health, &self.card_toggle);
         }
         let Some(taskbar) = self.taskbar.as_mut() else {
             return;
@@ -295,20 +295,29 @@ impl LiveEffectExecutor {
             return;
         };
         let theme = detect_apps_theme();
-        match self.card_toggle.on_render() {
-            CardRender::Skip => {}
-            CardRender::Update => {
+        let label_top = self
+            .taskbar
+            .as_ref()
+            .and_then(TaskbarLabelSurface::screen_rect)
+            .map(top_center);
+        let opened = match (self.card_toggle.on_render(), label_top) {
+            (CardRender::Skip, _) => Ok(()),
+            (CardRender::Update, _) => {
                 if let Err(err) = card.update_if_visible(view, theme) {
                     tracing::warn!(error = %err, "usage card update failed");
                 }
+                Ok(())
             }
-            CardRender::Show => {
-                if let Err(reason) = card.show(view, None, theme) {
-                    tracing::warn!(?reason, "usage card could not be shown");
-                    self.card_toggle.on_closed();
-                    inbox.send(Msg::CloseCard);
-                }
-            }
+            (CardRender::Preview, Some(anchor)) => card.preview(view, anchor, theme),
+            (CardRender::Preview, None) => Err(SurfaceFailureReason::WindowUnavailable(
+                "the taskbar label is hidden".to_string(),
+            )),
+            (CardRender::Show, _) => card.show(view, None, theme),
+        };
+        if let Err(reason) = opened {
+            tracing::warn!(?reason, "usage card could not be shown");
+            self.card_toggle.on_closed();
+            inbox.send(Msg::CloseCard);
         }
     }
 
@@ -423,11 +432,29 @@ fn create_usage_card(inbox: &Inbox, card_toggle: &Rc<CardToggle>) -> SharedCard 
     ))
 }
 
-/// Create the taskbar label. A failure, now or at a later reposition, goes to the inbox.
-fn create_taskbar(inbox: &Inbox, health: &Rc<SurfaceHealth>) -> Option<TaskbarLabelSurface> {
+/// Create the taskbar label and connect a hover over it to the usage card.
+///
+/// A failure, now or at a later reposition, goes to the inbox.
+fn create_taskbar(
+    inbox: &Inbox,
+    health: &Rc<SurfaceHealth>,
+    card_toggle: &Rc<CardToggle>,
+) -> Option<TaskbarLabelSurface> {
     // Both sides of this callback use screen coordinates. The surface converts them itself.
     match TaskbarLabelSurface::new(Box::new(place_taskbar_label)) {
         Ok(mut surface) => {
+            let hover_inbox = inbox.clone();
+            let card_toggle = Rc::clone(card_toggle);
+            surface.set_on_hover(move |hovering| {
+                let msg = if hovering {
+                    card_toggle.on_hover_start()
+                } else {
+                    card_toggle.on_hover_end()
+                };
+                if let Some(msg) = msg {
+                    hover_inbox.send(msg);
+                }
+            });
             let inbox = inbox.clone();
             let health = Rc::clone(health);
             surface.set_on_reposition_failed(move |reason| inbox.send(health.on_failed(reason)));
