@@ -5,7 +5,7 @@
 //! and stale-data indication.
 
 use claudemonitor_core::models::{LabelSegment, ProviderId, TaskbarLabelView, ThemeMode};
-use windows::Win32::Graphics::Direct2D::Common::D2D_RECT_F;
+use windows::Win32::Graphics::Direct2D::Common::{D2D_RECT_F, D2D1_COLOR_F};
 use windows::Win32::Graphics::DirectWrite::{
     DWRITE_FONT_STYLE, DWRITE_FONT_STYLE_ITALIC, DWRITE_FONT_STYLE_NORMAL,
     DWRITE_FONT_WEIGHT_REGULAR, DWRITE_PARAGRAPH_ALIGNMENT_CENTER, DWRITE_TEXT_ALIGNMENT_LEADING,
@@ -33,6 +33,15 @@ const BASE_FONT_SIZE_SINGLE: f32 = 12.0;
 const BASE_FONT_SIZE_STACKED: f32 = 11.0;
 /// Height of one Segoe UI text line, as a multiple of the font size.
 const TEXT_LINE_RATIO: f32 = 1.33;
+
+/// Background of the label. Windows sends the mouse through a pixel with an alpha of 0, so
+/// the background has the lowest other alpha: nobody can see it, but it gets the mouse.
+const MOUSE_CATCHING_BACKGROUND: D2D1_COLOR_F = D2D1_COLOR_F {
+    r: 0.0,
+    g: 0.0,
+    b: 0.0,
+    a: 1.0 / 255.0,
+};
 
 /// Return the theme-appropriate RGB color for one provider's taskbar mark.
 pub const fn provider_glyph_rgb(provider: ProviderId, theme: ThemeMode) -> (u8, u8, u8) {
@@ -253,6 +262,7 @@ pub fn render_taskbar_label(
     let bands = stacked_bands(height, rows, vpad);
 
     renderer.render_bgra(width, height, |rt, d2d| {
+        unsafe { rt.Clear(Some(&MOUSE_CATCHING_BACKGROUND)) };
         let mut column_left = 0;
         for column in view.segments.chunks(MAX_ROWS_PER_COLUMN) {
             let column_right = column_left + column_width(d2d, column, &formats, &metrics)?;

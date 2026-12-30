@@ -5,6 +5,7 @@
 
 use std::collections::BTreeMap;
 use std::fs;
+use std::rc::Rc;
 use std::sync::{Arc, Mutex};
 use std::time::Duration as StdDuration;
 
@@ -14,13 +15,14 @@ use claudemonitor_app::runtime::{AppRuntime, EffectExecutor};
 use claudemonitor_app::settings_bridge::{
     PendingSettings, ProjectFilter, SettingsError, project_rows, taskbar_status_text,
 };
+use claudemonitor_app::surfaces::{CardRender, CardToggle};
 use claudemonitor_app::timer::{ScheduleTimer, poll_deadlines};
 use claudemonitor_app::workers::{self, CliProcess, LogRoots, NudgeRequest};
 use claudemonitor_core::cli_command::{cli_arguments, format_command_line};
 use claudemonitor_core::config::Config;
 use claudemonitor_core::models::{
     AllowanceFilter, AllowanceKind, AllowancePeriod, EffortLevel, FetchError, NudgeReason,
-    ProviderId, Reading, Rect, SurfaceFailureReason, SurfaceId, UsageWindow,
+    ProviderId, Reading, Rect, SurfaceFailureReason, SurfaceId, UsageCardView, UsageWindow,
 };
 use claudemonitor_core::placement::place_taskbar_label;
 use claudemonitor_core::state::{AppState, Effect, Msg};
@@ -1246,4 +1248,167 @@ fn a_burst_of_display_changes_gives_one_early_stale_check() {
             .recv_timeout(StdDuration::from_millis(300))
             .is_err()
     );
+}
+
+// ---------------------------------------------------------------------------------------------
+// Hover over the taskbar label
+// ---------------------------------------------------------------------------------------------
+
+/// The usage card that `effects` draws, if there is one.
+fn drawn_card(effects: Vec<Effect>) -> Option<UsageCardView> {
+    effects.into_iter().find_map(|effect| match effect {
+        Effect::RenderUsageCard(view) => Some(view),
+        _ => None,
+    })
+}
+
+#[test]
+fn hovering_the_label_shows_current_data_of_every_provider_until_the_pointer_leaves() {
+    let clock = FakeClock::at(t0());
+    let mut runtime = runtime_with(both_providers_config(), &clock);
+    let card = CardToggle::default();
+    runtime.dispatch(Msg::Tick);
+    runtime.dispatch(Msg::Fetched(ok_reading(
+        ProviderId::Claude,
+        t0(),
+        3.0,
+        40.0,
+    )));
+    runtime.dispatch(Msg::Fetched(err_reading(
+        ProviderId::Codex,
+        t0(),
+        FetchError::NoCredentials,
+        401,
+        None,
+    )));
+
+    clock.advance(30);
+    let msg = card.on_hover_start().expect("a hover opens the card");
+    let view = drawn_card(runtime.dispatch(msg)).expect("card");
+    assert_eq!(card.on_render(false), CardRender::Preview);
+    let claude = &view.providers[0];
+    assert_eq!(claude.five_hour.remaining_pct, Some(97));
+    assert_eq!(claude.seven_day.remaining_pct, Some(60));
+    assert!(
+        claude.last_updated_label.contains("30s"),
+        "the age is counted at the hover: {}",
+        claude.last_updated_label
+    );
+    let codex = &view.providers[1];
+    assert_eq!(codex.five_hour.remaining_pct, None);
+    assert!(codex.error_summary.is_some());
+
+    // A new reading is drawn into the open preview.
+    let refreshed = drawn_card(runtime.dispatch(Msg::Fetched(ok_reading(
+        ProviderId::Claude,
+        clock.now(),
+        10.0,
+        41.0,
+    ))))
+    .expect("refreshed card");
+    assert_eq!(card.on_render(true), CardRender::Update);
+    assert_eq!(refreshed.providers[0].five_hour.remaining_pct, Some(90));
+
+    let msg = card.on_hover_end().expect("leaving closes the card");
+    assert_eq!(drawn_card(runtime.dispatch(msg)), None);
+    assert!(!runtime.state().card_open);
+}
+
+#[test]
+fn clicking_the_label_keeps_current_data_open_until_the_next_click() {
+    let clock = FakeClock::at(t0());
+    let mut runtime = runtime_with(both_providers_config(), &clock);
+    let card = CardToggle::default();
+    runtime.dispatch(Msg::Tick);
+    runtime.dispatch(Msg::Fetched(ok_reading(
+        ProviderId::Claude,
+        t0(),
+        3.0,
+        40.0,
+    )));
+    runtime.dispatch(Msg::Fetched(err_reading(
+        ProviderId::Codex,
+        t0(),
+        FetchError::BadResponse,
+        200,
+        None,
+    )));
+
+    runtime.dispatch(card.on_hover_start().expect("preview"));
+    card.on_render(false);
+    let msg = card.on_label_click().expect("a click opens the card");
+    let view = drawn_card(runtime.dispatch(msg)).expect("card");
+    assert_eq!(card.on_render(false), CardRender::ShowAboveLabel);
+    assert_eq!(view.providers[0].five_hour.remaining_pct, Some(97));
+    assert_eq!(view.providers[1].five_hour.remaining_pct, None);
+    assert!(view.providers[1].error_summary.is_some());
+
+    assert_eq!(card.on_hover_end(), None);
+    assert!(
+        runtime.state().card_open,
+        "the pointer left, the card stays"
+    );
+    let refreshed = runtime.dispatch(Msg::Fetched(ok_reading(
+        ProviderId::Claude,
+        clock.now(),
+        10.0,
+        41.0,
+    )));
+    let refreshed = drawn_card(refreshed).expect("refreshed card");
+    assert_eq!(refreshed.providers[0].five_hour.remaining_pct, Some(90));
+
+    runtime.dispatch(card.on_label_click().expect("the next click closes"));
+    assert!(!runtime.state().card_open);
+}
+
+/// Shows and hides a pretend card window in the same way as the live executor.
+#[derive(Default)]
+struct CardExecutor {
+    toggle: Rc<CardToggle>,
+    card_visible: bool,
+}
+
+impl EffectExecutor for CardExecutor {
+    fn execute(&mut self, effect: Effect, _state: &AppState, _inbox: &Inbox) {
+        if let Effect::RenderUsageCard(_) = effect {
+            // An update draws into an open card only. It does not show a hidden one.
+            let drawing = self.toggle.on_render(self.card_visible);
+            self.card_visible |= !matches!(drawing, CardRender::Skip | CardRender::Update);
+        }
+    }
+
+    fn after_msg(&mut self, state: &AppState, _inbox: &Inbox) {
+        self.card_visible &= state.card_open;
+    }
+}
+
+#[test]
+fn clicks_and_hovers_that_wait_together_leave_the_card_as_the_last_one_asked() {
+    let hover: fn(&CardToggle) -> Option<Msg> = CardToggle::on_hover_start;
+    let leave: fn(&CardToggle) -> Option<Msg> = CardToggle::on_hover_end;
+    let click: fn(&CardToggle) -> Option<Msg> = CardToggle::on_label_click;
+    let cases = [
+        (vec![hover], true),
+        (vec![hover, leave], false),
+        (vec![hover, leave, click], true),
+        (vec![hover, leave, hover], true),
+        (vec![click, click, click], true),
+        (vec![hover, click, leave], true),
+        (vec![hover, click, click], false),
+    ];
+    for (number, (actions, expected)) in cases.into_iter().enumerate() {
+        let clock = FakeClock::at(t0());
+        let executor = CardExecutor::default();
+        let toggle = Rc::clone(&executor.toggle);
+        let mut runtime = AppRuntime::new(both_providers_config(), executor, clock, noop_waker());
+        for action in actions {
+            if let Some(msg) = action(&toggle) {
+                runtime.inbox().send(msg);
+            }
+        }
+        runtime.drain_inbox();
+        assert_eq!(runtime.executor().card_visible, expected, "case {number}");
+        assert_eq!(runtime.state().card_open, expected, "case {number}");
+        assert_eq!(toggle.is_open(), expected, "case {number}");
+    }
 }

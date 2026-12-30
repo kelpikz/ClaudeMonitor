@@ -26,6 +26,7 @@ use crate::d2d::{BgraBitmap, D2dRenderer, push_layered_bgra};
 use crate::dpi::monitor_dpi_for_window;
 use crate::error::WinError;
 use crate::label_art::{measure_taskbar_label, render_taskbar_label};
+use crate::pointer::{PointerEvent, PointerTracker};
 
 /// Safety ceiling on sibling enumeration iterations so Explorer z-order mutations cannot loop.
 const MAX_SIBLING_WALK: usize = 256;
@@ -232,6 +233,20 @@ impl TaskbarLabelSurface {
         self.label.borrow_mut().on_reposition_failed = Some(Rc::new(on_failed));
     }
 
+    /// Set the callback for a pointer that rests on the label, leaves it, or clicks it.
+    pub fn set_on_pointer(&mut self, on_pointer: impl Fn(PointerEvent) + 'static) {
+        self.label.borrow().pointer.set_on_event(on_pointer);
+    }
+
+    /// Return the place of a visible label on the screen.
+    pub fn screen_rect(&self) -> Option<Rect> {
+        let label = self.label.borrow();
+        label
+            .visible
+            .then(|| window_rect(label.window.hwnd()).ok())
+            .flatten()
+    }
+
     /// Return a sendable handle to the current label `HWND`.
     ///
     /// The handle changes when the window is made again after an Explorer restart.
@@ -274,6 +289,7 @@ struct AttachedLabel {
     placement: PlacementFn,
     paint_cache: PaintCache,
     link: LabelLink,
+    pointer: Rc<PointerTracker>,
     on_reposition_failed: Option<RepositionFailed>,
     attached_taskbar: Option<HWND>,
     /// The taskbar that refused the label as a child. Only `apply` asks it again.
@@ -291,12 +307,14 @@ impl AttachedLabel {
         let renderer = D2dRenderer::new()?;
         let paint_cache = PaintCache::default();
         let link = LabelLink::default();
+        let pointer = Rc::new(PointerTracker::default());
         Ok(Self {
-            window: create_label_window(&paint_cache, &link)?,
+            window: create_label_window(&paint_cache, &link, &pointer)?,
             renderer,
             placement,
             paint_cache,
             link,
+            pointer,
             on_reposition_failed: None,
             attached_taskbar: None,
             refused_by: None,
@@ -315,6 +333,7 @@ impl AttachedLabel {
             let _ = unsafe { KillTimer(Some(hwnd), REPOSITION_TIMER_ID) };
             let _ = unsafe { ShowWindow(hwnd, SW_HIDE) };
             self.visible = false;
+            self.pointer.end();
         }
     }
 
@@ -426,11 +445,12 @@ impl AttachedLabel {
             return Ok(());
         }
         self.visible = false;
+        self.pointer.end();
         self.attached_taskbar = None;
         self.refused_by = None;
         self.last_position = None;
         self.last_drawn = None;
-        self.window = create_label_window(&self.paint_cache, &self.link)
+        self.window = create_label_window(&self.paint_cache, &self.link, &self.pointer)
             .map_err(WinError::into_window_unavailable)?;
         Ok(())
     }
@@ -550,6 +570,7 @@ fn set_window_kind(hwnd: HWND, child: bool) {
 fn create_label_window(
     paint_cache: &PaintCache,
     link: &LabelLink,
+    pointer: &Rc<PointerTracker>,
 ) -> Result<Win32MessageWindow, WinError> {
     let spec = WindowSpec {
         class_name: "ClaudeMonitorTaskbarLabelWindow",
@@ -564,6 +585,7 @@ fn create_label_window(
     };
     let paint_cache = Rc::clone(paint_cache);
     let link = Rc::clone(link);
+    let pointer = Rc::clone(pointer);
     Win32MessageWindow::new_with_spec(spec, move |hwnd, msg, wparam, _| match msg {
         WM_PAINT => {
             if let Some(bitmap) = paint_cache.borrow().as_ref() {
@@ -576,7 +598,7 @@ fn create_label_window(
             reposition_on_tick(&link);
             Some(LRESULT(0))
         }
-        _ => None,
+        _ => pointer.handle_message(hwnd, msg),
     })
 }
 

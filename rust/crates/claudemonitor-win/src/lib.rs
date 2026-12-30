@@ -8,6 +8,7 @@ pub mod dpi;
 pub mod error;
 pub mod label_art;
 pub mod platform;
+pub mod pointer;
 pub mod taskbar;
 pub mod tray;
 pub mod tray_icon_art;

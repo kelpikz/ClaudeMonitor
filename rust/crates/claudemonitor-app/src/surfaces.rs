@@ -37,13 +37,24 @@ impl SurfaceHealth {
     }
 }
 
+/// What the user did to open the usage card.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CardOpener {
+    /// A click on the tray icon. The card stays open until it is dismissed.
+    TrayClick,
+    /// A click on the taskbar label. The card stays open until it is dismissed.
+    LabelClick,
+    /// The pointer rests on the taskbar label. The card closes when the pointer leaves.
+    Hover,
+}
+
 /// Where the usage card is between closed and shown.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum CardPhase {
     Closed,
     /// The user asked for the card and its first drawing has not come yet.
-    Opening,
-    Open,
+    Opening(CardOpener),
+    Open(CardOpener),
 }
 
 /// What to do with a new drawing of the usage card.
@@ -51,13 +62,18 @@ enum CardPhase {
 pub enum CardRender {
     /// Open the card at the cursor and give it the focus.
     Show,
+    /// Open the card above the taskbar label and give it the focus.
+    ShowAboveLabel,
+    /// Open the card above the taskbar label and leave the focus where it is.
+    Preview,
     /// Draw into the open card and leave its place and the focus alone.
     Update,
     /// The card was closed after this drawing was asked for.
     Skip,
 }
 
-/// Decides what a click on the tray icon and a new drawing do to the usage card.
+/// Decides what a click on the tray icon, a click or a hover on the taskbar label, and a new
+/// drawing do to the usage card.
 pub struct CardToggle {
     phase: Cell<CardPhase>,
 }
@@ -80,25 +96,73 @@ impl CardToggle {
         match self.phase.get() {
             CardPhase::Closed if recently_dismissed => None,
             CardPhase::Closed => {
-                self.phase.set(CardPhase::Opening);
+                self.phase.set(CardPhase::Opening(CardOpener::TrayClick));
                 Some(Msg::OpenCard)
             }
-            CardPhase::Opening | CardPhase::Open => {
+            CardPhase::Opening(_) | CardPhase::Open(_) => {
                 self.phase.set(CardPhase::Closed);
                 Some(Msg::CloseCard)
             }
         }
     }
 
+    /// Handle a left click on the taskbar label.
+    ///
+    /// The hover has mostly opened the card already. Then the click keeps it open. Any other
+    /// open card closes. A press on the label does not move the focus, so it does not dismiss
+    /// the card as a press on the tray icon does.
+    pub fn on_label_click(&self) -> Option<Msg> {
+        match self.phase.get() {
+            CardPhase::Closed
+            | CardPhase::Opening(CardOpener::Hover)
+            | CardPhase::Open(CardOpener::Hover) => {
+                self.phase.set(CardPhase::Opening(CardOpener::LabelClick));
+                Some(Msg::OpenCard)
+            }
+            CardPhase::Opening(_) | CardPhase::Open(_) => {
+                self.phase.set(CardPhase::Closed);
+                Some(Msg::CloseCard)
+            }
+        }
+    }
+
+    /// The pointer rests on the taskbar label. A card that is already open stays as it is.
+    pub fn on_hover_start(&self) -> Option<Msg> {
+        if self.phase.get() != CardPhase::Closed {
+            return None;
+        }
+        self.phase.set(CardPhase::Opening(CardOpener::Hover));
+        Some(Msg::OpenCard)
+    }
+
+    /// The pointer left the taskbar label. Only a card that the hover opened closes.
+    pub fn on_hover_end(&self) -> Option<Msg> {
+        match self.phase.get() {
+            CardPhase::Opening(CardOpener::Hover) | CardPhase::Open(CardOpener::Hover) => {
+                self.phase.set(CardPhase::Closed);
+                Some(Msg::CloseCard)
+            }
+            _ => None,
+        }
+    }
+
     /// Decide what a new drawing does. A first drawing counts as shown from now on.
-    pub fn on_render(&self) -> CardRender {
+    ///
+    /// The messages of several clicks and hovers can wait together. An older one then uses
+    /// the newest phase, and a close between them hides the card again. So an open card that
+    /// is not `card_visible` is shown once more.
+    pub fn on_render(&self, card_visible: bool) -> CardRender {
         match self.phase.get() {
             CardPhase::Closed => CardRender::Skip,
-            CardPhase::Opening => {
-                self.phase.set(CardPhase::Open);
-                CardRender::Show
+            CardPhase::Open(_) if card_visible => CardRender::Update,
+            CardPhase::Opening(opener) | CardPhase::Open(opener) => {
+                self.phase.set(CardPhase::Open(opener));
+                match opener {
+                    CardOpener::TrayClick => CardRender::Show,
+                    CardOpener::LabelClick => CardRender::ShowAboveLabel,
+                    CardOpener::Hover => CardRender::Preview,
+                }
             }
-            CardPhase::Open => CardRender::Update,
         }
     }
 
@@ -109,6 +173,6 @@ impl CardToggle {
 
     /// Return whether the card is on the screen.
     pub fn is_open(&self) -> bool {
-        self.phase.get() == CardPhase::Open
+        matches!(self.phase.get(), CardPhase::Open(_))
     }
 }

@@ -16,9 +16,9 @@ use windows::Win32::Graphics::Gdi::{
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     GetCursorPos, GetSystemMetrics, HWND_TOPMOST, SM_CXSCREEN, SM_CYSCREEN, SPI_GETWORKAREA,
-    SW_HIDE, SW_SHOW, SWP_NOACTIVATE, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, SetForegroundWindow,
-    SetWindowPos, ShowWindow, SystemParametersInfoW, WA_INACTIVE, WM_ACTIVATE, WM_KEYDOWN,
-    WM_PAINT, WS_EX_LAYERED, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
+    SW_HIDE, SW_SHOW, SW_SHOWNOACTIVATE, SWP_NOACTIVATE, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS,
+    SetForegroundWindow, SetWindowPos, ShowWindow, SystemParametersInfoW, WA_INACTIVE, WM_ACTIVATE,
+    WM_KEYDOWN, WM_PAINT, WS_EX_LAYERED, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
 };
 
 use crate::bridge::{Win32MessageWindow, Win32WindowHandle, WindowSpec};
@@ -53,6 +53,11 @@ pub fn anchor_card_rect(anchor: (i32, i32), card_w: i32, card_h: i32, work_area:
     };
 
     Rect::new(left, top, left + w, top + h)
+}
+
+/// Return the middle of the top edge of `rect`, the anchor for a card above it.
+pub fn top_center(rect: Rect) -> (i32, i32) {
+    (rect.left + rect.width() / 2, rect.top)
 }
 
 /// Query the primary monitor's desktop work area (excluding the taskbar).
@@ -232,8 +237,37 @@ impl UsageCardSurface {
                 .map_err(WinError::into_render_failure);
         }
 
+        self.place(view, anchor.unwrap_or_else(cursor_position), theme)?;
         let hwnd = self.window.hwnd();
-        let anchor = anchor.unwrap_or_else(cursor_position);
+        let _ = unsafe { ShowWindow(hwnd, SW_SHOW) };
+        let _ = unsafe { SetForegroundWindow(hwnd) };
+        self.visible.set(true);
+        Ok(())
+    }
+
+    /// Open the flyout near `anchor` and leave the focus where it is.
+    ///
+    /// Such a card does not see a click elsewhere, so the caller must hide it.
+    pub fn preview(
+        &mut self,
+        view: &UsageCardView,
+        anchor: (i32, i32),
+        theme: ThemeMode,
+    ) -> Result<(), SurfaceFailureReason> {
+        self.place(view, anchor, theme)?;
+        let _ = unsafe { ShowWindow(self.window.hwnd(), SW_SHOWNOACTIVATE) };
+        self.visible.set(true);
+        Ok(())
+    }
+
+    /// Draw `view` and move the window to `anchor`. This does not show the window.
+    fn place(
+        &mut self,
+        view: &UsageCardView,
+        anchor: (i32, i32),
+        theme: ThemeMode,
+    ) -> Result<(), SurfaceFailureReason> {
+        let hwnd = self.window.hwnd();
         let dpi = monitor_dpi_for_point(anchor);
         let bitmap = self
             .render_at_dpi(view, theme, dpi)
@@ -257,10 +291,6 @@ impl UsageCardSurface {
             .map_err(WinError::into_render_failure)?;
         self.anchor = Some(anchor);
         self.last_dismissed_at.set(None);
-
-        let _ = unsafe { ShowWindow(hwnd, SW_SHOW) };
-        let _ = unsafe { SetForegroundWindow(hwnd) };
-        self.visible.set(true);
         Ok(())
     }
 
