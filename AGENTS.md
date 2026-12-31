@@ -55,22 +55,25 @@ rust/
       tray.rs             — native Shell_NotifyIconW tray icon (TaskbarCreated recovery, menu, balloon alerts)
       label_art.rs        — per-pixel alpha taskbar label renderer (at most two providers per column)
       taskbar.rs          — Shell_TrayWnd child taskbar label with Explorer-restart recovery & failure isolation
-      card_art.rs         — Fluent Direct2D usage card renderer (bars, limiting mark, burn-rate forecast)
+      card_art.rs         — usage card entry points: measures and draws the card in the chosen `CardDesign`
+      card_art/           — one module per design (boxes.rs, slim_bars.rs, numbers.rs) + canvas.rs (shared colors, texts, bars, error banner)
       usage_card.rs       — auto-dismissing left-click usage card flyout anchored to the clicked monitor
       chart_art.rs        — Direct2D allowance history chart, one filled line per provider, as a Slint-ready RgbaBitmap
     claudemonitor-app/    — executable (`ClaudeMonitor.exe`), Slint Fluent UI, and runtime wiring:
       main.rs             — entry point (`ClaudeMonitor.exe` GUI or `ClaudeMonitor.exe poll` JSON subcommand)
       runtime.rs          — main-thread AppRuntime owning AppState and dispatching reducer Effects
       live.rs             — LiveEffectExecutor wiring Win32 surfaces, Slint dialog, workers, writer, and timer
-      settings_dialog.rs  — Slint SettingsWindow controller (6 tabs, live views, OK/Cancel/Apply)
+      settings_dialog.rs  — Slint SettingsWindow controller (7 tabs, live views, OK/Cancel/Apply)
       settings_bridge.rs  — PendingSettings validation buffer + Slint model binders
+      card_picker.rs      — pictures of the card designs in the Card tab, drawn by `card_art` with the real readings
       label_editor.rs     — label editor of the Taskbar tab: icons, texts, and what the pointer and the keys do
       label_layout.rs     — pure geometry of the label editor: places of the parts, hit test, drop place, and arrow-key steps
       app_icon.rs         — decodes rust/assets/app_icon.png into a Slint Image for SettingsWindow
       win_resource.rs     — pure Windows `.rc` script generator (icon + VS_VERSION_INFO), shared by build.rs & tests
       build.rs            — compiles ui/settings.slint (Fluent style), embeds claudemonitor.manifest, icon, and VERSIONINFO
       claudemonitor.manifest — Windows 8/10/11 supportedOS + PerMonitorV2 DPI manifest
-      ui/settings.slint   — 6-tab Fluent Settings window (General, Providers, Alerts, Taskbar, Usage, Projects)
+      ui/settings.slint   — 7-tab Fluent Settings window (General, Providers, Alerts, Taskbar, Card, Usage, Projects)
+      ui/card_picker.slint — list of the card designs and the chosen card in its real size
       ui/label_editor.slint — draws the label editor (preview, one lane per provider, Hidden lane) and reports the pointer and the keys
       inbox.rs / timer.rs / workers.rs / writer.rs / surfaces.rs / logging.rs / poll_cmd.rs
 ```
@@ -156,6 +159,8 @@ Claude, Codex, and Gemini flow through the same `ReadingSource` trait, `PollSche
 - **Process-tree cleanup**: Every CLI child is spawned with `CREATE_NO_WINDOW | CREATE_SUSPENDED`, assigned to a Windows Job Object before resuming, and falls back to `taskkill /T /F` so `.cmd` shims cannot leave orphan grandchildren holding pipes.
 - **Single-instance mutex**: `ClaudeMonitor.SingleInstance` matches the retired v0.1 Python app so two versions never run side-by-side.
 - **Taskbar layout** (`TaskbarConfig`): `providers` holds every provider in order. `claude_items`, `codex_items`, and `gemini_items` hold only the values that each provider shows. A provider without values is not in the label, but it keeps its place. The layout changes the label only, not the tray or the card. The label editor has one `TouchArea`, and Rust finds the part and the drop place (`label_layout.rs`), because new readings make the parts again and that must not stop a drag.
+- **Usage card designs** (`CardDesign`, `[card] design`): to add one, add a variant, a module in `card_art/`, and its arms in `card_art.rs`. The Settings tab lists `CardDesign::ALL`. `draw_text` cuts text that is too wide, so test the longest texts with `assert_text_fits`.
+- **Settings tab numbers** are in `settings_bridge.rs` (`TAB_*`), and `settings.slint` has the Usage number once more (chart resize).
 - **Codex and Gemini are off by default** (`enabled = false` in `DEFAULT_TOML`), so users without them keep a green icon until they enable them in **Settings…** → **Providers**.
 
 ### A lean nudge
