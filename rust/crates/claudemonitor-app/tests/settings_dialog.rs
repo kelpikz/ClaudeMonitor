@@ -9,7 +9,7 @@ use std::sync::Arc;
 use chrono::{Duration, TimeZone, Utc};
 use claudemonitor_app::inbox::{Inbox, InboxReceiver, noop_waker};
 use claudemonitor_app::settings_dialog::{SettingsDialog, SettingsDialogDeps};
-use claudemonitor_app::{CardDesignItem, EditorCursor, EditorKey, EditorLook, EditorPart};
+use claudemonitor_app::{EditorCursor, EditorKey, EditorLook, EditorPart};
 use claudemonitor_core::config::{Config, TaskbarConfig};
 use claudemonitor_core::models::{
     AllowanceFilter, AllowanceKind, AllowancePeriod, CardDesign, CliReply, EffortLevel, ProviderId,
@@ -21,7 +21,7 @@ use claudemonitor_sources::ProviderRegistry;
 use claudemonitor_win::error::WinError;
 use claudemonitor_win::platform::{AutostartManager, AutostartStore};
 use slint::platform::software_renderer::{MinimalSoftwareWindow, RepaintBufferType};
-use slint::platform::{Key, Platform, WindowAdapter, WindowEvent, update_timers_and_animations};
+use slint::platform::{Platform, WindowAdapter, update_timers_and_animations};
 use slint::{ComponentHandle, Model, PlatformError};
 
 /// Slint platform whose windows exist only in memory.
@@ -55,10 +55,6 @@ impl AutostartStore for FakeAutostart {
         Ok(())
     }
 }
-
-/// Places of two tabs in the window.
-const CARD_TAB: i32 = 4;
-const USAGE_TAB: i32 = 5;
 
 /// The dialog, the application state behind it, and the messages it sent.
 struct Harness {
@@ -122,9 +118,8 @@ fn a_tab_with_saved_data_asks_for_it_when_the_user_opens_it() {
     let h = Harness::open_default();
     h.sent();
     for (tab, expected) in [
+        (4, vec![Msg::TabOpened]),
         (5, vec![Msg::TabOpened]),
-        (6, vec![Msg::TabOpened]),
-        (CARD_TAB, vec![Msg::StaleCheck]),
         (2, vec![]),
         (3, vec![]),
         (1, vec![Msg::TabOpened]),
@@ -140,7 +135,7 @@ fn a_tab_with_saved_data_asks_for_it_when_the_user_opens_it() {
 fn only_an_open_window_on_the_usage_tab_counts_as_a_visible_usage_tab() {
     let h = Harness::open_default();
     assert!(!h.dialog.is_usage_tab_visible());
-    h.dialog.window().set_active_tab(USAGE_TAB);
+    h.dialog.window().set_active_tab(4);
     assert!(h.dialog.is_usage_tab_visible());
     h.dialog.close();
     assert!(!h.dialog.is_usage_tab_visible());
@@ -737,7 +732,7 @@ fn the_usage_filter_follows_the_choice_and_not_the_older_report() {
 #[test]
 fn the_usage_chart_is_drawn_for_the_space_it_has() {
     let h = Harness::open_default();
-    h.dialog.window().set_active_tab(USAGE_TAB);
+    h.dialog.window().set_active_tab(4);
     h.dialog
         .window()
         .window()
@@ -782,31 +777,7 @@ fn settings_window_carries_the_application_icon() {
     assert_eq!(size.height, 64);
 }
 
-/// Open the dialog on the Card tab with readings of Claude, as the application does.
-fn open_card_tab() -> Harness {
-    let mut h = Harness::open_default();
-    let window = h.dialog.window();
-    window.window().set_size(slint::PhysicalSize::new(820, 620));
-    window.set_active_tab(CARD_TAB);
-    update_timers_and_animations();
-    h.dispatch(Msg::Fetched(reading(ProviderId::Claude)));
-    h.dispatch_sent();
-    h
-}
-
-/// Return the design with this place in the Card tab.
-fn card_item(h: &Harness, index: usize) -> CardDesignItem {
-    let designs = h.dialog.window().get_card_designs();
-    designs.row_data(index).expect("a design")
-}
-
-/// Return the pixels of a picture.
-fn picture_bytes(picture: &slint::Image) -> Vec<u8> {
-    let buffer = picture.to_rgba8().expect("a picture with pixels");
-    buffer.as_bytes().to_vec()
-}
-
-/// Choose a design, as a click on it does.
+/// Choose a card design in the list, as the user does.
 fn choose_design(h: &Harness, index: i32) {
     h.dialog.window().set_card_design_index(index);
     h.dialog.window().invoke_form_edited();
@@ -818,11 +789,17 @@ fn drawn_design(h: &Harness) -> CardDesign {
 }
 
 #[test]
+fn the_list_has_every_card_design() {
+    let h = Harness::open_default();
+    let names: Vec<_> = h.dialog.window().get_card_design_names().iter().collect();
+    assert_eq!(names, CardDesign::ALL.map(CardDesign::label));
+}
+
+#[test]
 fn a_chosen_card_design_is_used_after_apply() {
-    let mut h = open_card_tab();
+    let mut h = Harness::open_default();
     h.sent();
-    let window_index = |h: &Harness| h.dialog.window().get_card_design_index();
-    assert_eq!(window_index(&h), 1, "slim bars is the first choice");
+    assert_eq!(h.dialog.window().get_card_design_index(), 1, "slim bars");
 
     choose_design(&h, 2);
     assert!(h.dialog.window().get_dirty());
@@ -836,12 +813,12 @@ fn a_chosen_card_design_is_used_after_apply() {
 
     h.dialog.close();
     h.dialog.open(&h.state, None, None);
-    assert_eq!(window_index(&h), 2);
+    assert_eq!(h.dialog.window().get_card_design_index(), 2);
 }
 
 #[test]
 fn cancel_drops_the_chosen_card_design() {
-    let mut h = open_card_tab();
+    let mut h = Harness::open_default();
     h.sent();
     choose_design(&h, 0);
     h.dialog.window().invoke_cancel_clicked();
@@ -851,85 +828,4 @@ fn cancel_drops_the_chosen_card_design() {
     h.dialog.open(&h.state, None, None);
     assert_eq!(h.dialog.window().get_card_design_index(), 1);
     assert!(!h.dialog.window().get_dirty());
-}
-
-#[test]
-fn the_card_tab_shows_a_picture_of_every_design() {
-    let h = open_card_tab();
-    assert_eq!(h.dialog.window().get_card_designs().row_count(), 3);
-    for (index, design) in CardDesign::ALL.into_iter().enumerate() {
-        let item = card_item(&h, index);
-        assert_eq!(item.name, design.label());
-        assert_eq!(item.description, design.description());
-        let (full, small) = (item.picture.size(), item.thumbnail.size());
-        assert_eq!(full.width, 344, "{design:?} is shown in its real size");
-        let longest_side = small.width.max(small.height);
-        assert!((60..100).contains(&longest_side), "{design:?}: {small:?}");
-    }
-    assert_ne!(
-        picture_bytes(&card_item(&h, 0).picture),
-        picture_bytes(&card_item(&h, 1).picture)
-    );
-}
-
-#[test]
-fn the_card_pictures_follow_the_readings_only_while_the_tab_is_open() {
-    let mut h = open_card_tab();
-    let picture = |h: &Harness| picture_bytes(&card_item(h, 1).picture);
-    let first = picture(&h);
-
-    let mut newer = reading(ProviderId::Claude);
-    newer.five_hour.as_mut().unwrap().utilization_pct = 97.0;
-    h.dispatch(Msg::Fetched(newer));
-    let second = picture(&h);
-    assert_ne!(first, second);
-
-    h.dialog.window().set_active_tab(0);
-    update_timers_and_animations();
-    h.dispatch(Msg::Fetched(reading(ProviderId::Claude)));
-    assert_eq!(picture(&h), second, "a hidden tab draws nothing");
-
-    h.sent();
-    h.dialog.window().set_active_tab(CARD_TAB);
-    update_timers_and_animations();
-    h.dispatch_sent();
-    assert_ne!(picture(&h), second, "an opened tab is up to date");
-}
-
-#[test]
-fn a_card_design_can_be_chosen_with_the_mouse_and_the_keys() {
-    let h = open_card_tab();
-    let window = h.dialog.window();
-    let index = || window.get_card_design_index();
-
-    // The third design is the last tile in the left column.
-    let position = slint::LogicalPosition::new(180.0, 335.0);
-    let button = slint::platform::PointerEventButton::Left;
-    for event in [
-        WindowEvent::PointerMoved { position },
-        WindowEvent::PointerPressed { position, button },
-        WindowEvent::PointerReleased { position, button },
-    ] {
-        window.window().dispatch_event(event);
-    }
-    assert_eq!(index(), 2);
-    assert!(window.get_dirty());
-
-    let press = |key: Key| {
-        let text: slint::SharedString = key.into();
-        window
-            .window()
-            .dispatch_event(WindowEvent::KeyPressed { text: text.clone() });
-        window
-            .window()
-            .dispatch_event(WindowEvent::KeyReleased { text });
-    };
-    press(Key::DownArrow);
-    assert_eq!(index(), 2, "the last design stays");
-    press(Key::UpArrow);
-    assert_eq!(index(), 1);
-    assert!(!window.get_dirty(), "this is the design in use");
-    press(Key::UpArrow);
-    press(Key::UpArrow);
-    assert_eq!(index(), 0, "the first design stays");
 }

@@ -12,21 +12,18 @@ use chrono::Utc;
 use claudemonitor_core::config::{Config, TaskbarConfig};
 use claudemonitor_core::models::{EffortLevel, ProviderId, Reading};
 use claudemonitor_core::state::{AppState, Msg};
-use claudemonitor_core::time::{Clock, SystemClock};
 use claudemonitor_sources::ProviderRegistry;
 use claudemonitor_win::d2d::RgbaBitmap;
-use claudemonitor_win::dpi::detect_apps_theme;
 use claudemonitor_win::platform::{AutostartManager, open_folder_in_explorer};
 use slint::{CloseRequestResponse, ComponentHandle, PlatformError, SharedString};
 
 use crate::SettingsWindow;
-use crate::card_picker::CardPicker;
 use crate::inbox::Inbox;
 use crate::label_editor::{EditorInput, LabelEditor};
 use crate::logging::default_log_dir;
 use crate::settings_bridge::{
-    PendingSettings, ProjectFilter, SettingsCommit, TAB_CARD, TAB_USAGE,
-    allowance_filter_from_indices, apply_form_to_window, dpi_from_scale_factor, effort_from_index,
+    PendingSettings, ProjectFilter, SettingsCommit, TAB_USAGE, allowance_filter_from_indices,
+    apply_form_to_window, card_design_names, dpi_from_scale_factor, effort_from_index,
     provider_from_index, read_window_into_pending, sync_live_views_to_window, tab_reads_saved_data,
 };
 use crate::workers::mcp_servers_for;
@@ -82,7 +79,6 @@ struct DialogState {
     /// The last usable readings, for the label editor.
     readings: BTreeMap<ProviderId, Reading>,
     label_editor: LabelEditor,
-    card_picker: CardPicker,
     /// The taskbar switch as the application last had it.
     seen_taskbar_enabled: bool,
 }
@@ -102,9 +98,9 @@ impl SettingsDialog {
         if let Some(icon) = crate::app_icon::application_slint_icon() {
             window.set_app_icon(icon);
         }
+        window.set_card_design_names(card_design_names());
         let dpi = dpi_from_scale_factor(window.window().scale_factor());
         let label_editor = LabelEditor::new(&window, dpi);
-        let card_picker = CardPicker::new(&window);
         let dialog = Self {
             window: Rc::new(window),
             state: Rc::new(RefCell::new(DialogState {
@@ -115,7 +111,6 @@ impl SettingsDialog {
                 last_config: config.clone(),
                 readings: BTreeMap::new(),
                 label_editor,
-                card_picker,
                 seen_taskbar_enabled: config.taskbar.enabled,
             })),
             deps,
@@ -226,7 +221,6 @@ impl SettingsDialog {
     fn sync_live_views(&self, state: &AppState, chart: Option<&RgbaBitmap>) {
         self.state.borrow_mut().readings = state.last_good_readings.clone();
         self.show_label_editor();
-        self.show_card_designs(state);
         let d = self.state.borrow();
         sync_live_views_to_window(
             &self.window,
@@ -235,17 +229,6 @@ impl SettingsDialog {
             d.project_filter,
             chart,
         );
-    }
-
-    /// Draw the usage card in every design while the user can see the Card tab.
-    fn show_card_designs(&self, state: &AppState) {
-        if self.window.get_active_tab() != TAB_CARD {
-            return;
-        }
-        let view = state.usage_card_view(SystemClock.now_utc(), SystemClock.now_local_hm());
-        let dpi = dpi_from_scale_factor(self.window.window().scale_factor());
-        let picker = &mut self.state.borrow_mut().card_picker;
-        picker.show_pictures(&view, dpi, detect_apps_theme());
     }
 
     /// Show the pending layout of the taskbar label, with icons for the current monitor.
@@ -356,9 +339,6 @@ impl SettingsDialog {
         self.window.on_tab_changed(move |tab| {
             if tab_reads_saved_data(tab) {
                 inbox.send(Msg::TabOpened);
-            } else if tab == TAB_CARD {
-                // The next state update brings the pictures of the designs.
-                inbox.send(Msg::StaleCheck);
             }
         });
 

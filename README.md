@@ -34,7 +34,7 @@ ClaudeMonitor is a native Windows system-tray app written in Rust that tracks yo
 ## Features
 
 - **Tray icon with `%` remaining badge:** Colored by the most severe state across enabled providers and windows, showing the remaining percentage on whichever limit will exhaust first.
-- **Left-click Usage Card:** Fluent Direct2D flyout anchored to the clicked monitor showing the 5-hour and 7-day limits, reset times, and a burn-rate forecast (`"Empty at ..."` or `"Lasts until reset"`). Choose one of three designs in **Settings…** → **Card**: Slim bars, Numbers, or Boxes. Rest the pointer on the taskbar label to see the same card, or click the label to keep it open. A right click on the label opens the tray menu.
+- **Left-click Usage Card:** Fluent Direct2D flyout anchored to the clicked monitor showing the 5-hour and 7-day limits, reset times, and a burn-rate forecast (`"Empty at ..."` or `"Lasts until reset"`). Choose one of three designs in **Settings…** → **General**: Slim bars, Numbers, or Boxes. Rest the pointer on the taskbar label to see the same card, or click the label to keep it open. A right click on the label opens the tray menu.
 - **Stacked taskbar usage label:** Per-pixel alpha Direct2D/DirectWrite label embedded in the Windows taskbar with automatic sibling-widget avoidance (such as TrafficMonitor) and Explorer-restart recovery.
 - **Desktop alerts & quiet hours:** Configurable low-limit thresholds, window-reset alerts, and local quiet hours.
 - **Lean CLI auto-refresh:** On by default for each enabled provider — automatically renews expired tokens and wakes idle 5-hour windows with a small CLI request (which counts toward your allowance). For Gemini, the idle wake is off by default because each Antigravity CLI run uses more allowance. Turn either switch off or customize model, effort, and cooldown in **Settings…** → **Providers**, or use **Copy command** and **Run now**.
@@ -51,12 +51,11 @@ ClaudeMonitor is distributed as a portable 64-bit Windows executable for **Windo
 3. Place the executable in a permanent folder, such as `%LOCALAPPDATA%\ClaudeMonitor`, and double-click it.
 4. Look for the ClaudeMonitor icon in the Windows notification area. Right-click it, open **Settings…**, and enable **Start with Windows** if you want it to launch automatically at sign-in.
 
-   **Settings…** is a 7-tab Fluent dialog following Windows light/dark mode:
-   - **General** — startup, poll interval, amber/red thresholds, and log folder shortcut.
+   **Settings…** is a 6-tab Fluent dialog following Windows light/dark mode:
+   - **General** — startup, poll interval, usage card design, amber/red thresholds, and log folder shortcut.
    - **Providers** — Claude, Codex, and Gemini enable switches, auto-refresh (token renewal, idle wake, cooldown, model, effort, Copy command, Run now), usage page links, and 30-day local token/cost totals.
    - **Alerts** — low-limit warning levels, window reset alerts, and quiet hours.
    - **Taskbar** — toggle the taskbar label, inspect its placement status, and drag providers and values to change their order, to hide them, or to show them again.
-   - **Card** — design of the usage card (Slim bars, Numbers, or Boxes), with a live picture of each one.
    - **Usage** — 24-hour / 7-day allowance history chart.
    - **Projects** — 30-day per-project token and estimated cost breakdown.
 

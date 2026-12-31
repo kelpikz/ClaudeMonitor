@@ -100,15 +100,6 @@ impl CardDesign {
             CardDesign::Numbers => "Numbers",
         }
     }
-
-    /// One short sentence about this design for the Settings window.
-    pub const fn description(self) -> &'static str {
-        match self {
-            CardDesign::Boxes => "All the data, in a high card",
-            CardDesign::SlimBars => "All limits, half the height",
-            CardDesign::Numbers => "A table, no bars",
-        }
-    }
 }
 
 /// Reasoning effort choices accepted by the CLIs.

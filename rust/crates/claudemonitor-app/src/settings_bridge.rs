@@ -53,7 +53,7 @@ impl ProviderForm {
     }
 }
 
-/// Complete buffered form state for the Settings tabs (General, Providers, Alerts, Taskbar, Card).
+/// Complete buffered form state for the Settings tabs (General, Providers, Alerts, Taskbar).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SettingsForm {
     pub start_with_windows: bool,
@@ -395,14 +395,11 @@ pub fn project_rows(report: &LocalUsageReport, filter: ProjectFilter) -> Vec<Pro
 /// Index of the tab with the 30-day totals of a provider.
 const TAB_PROVIDERS: i32 = 1;
 
-/// Index of the Card tab.
-pub const TAB_CARD: i32 = 4;
-
 /// Index of the Usage tab.
-pub const TAB_USAGE: i32 = 5;
+pub const TAB_USAGE: i32 = 4;
 
 /// Index of the Projects tab.
-const TAB_PROJECTS: i32 = 6;
+const TAB_PROJECTS: i32 = 5;
 
 /// Return whether a tab shows data that is read from disk when the tab opens.
 pub fn tab_reads_saved_data(tab: i32) -> bool {
@@ -452,7 +449,16 @@ pub fn provider_to_index(provider: ProviderId) -> i32 {
         .unwrap_or(0) as i32
 }
 
-/// Map a [`CardDesign`] to its place in the Card tab.
+/// Return the names of the card designs for the Settings ComboBox.
+pub fn card_design_names() -> ModelRc<SharedString> {
+    let names: Vec<SharedString> = CardDesign::ALL
+        .into_iter()
+        .map(|design| design.label().into())
+        .collect();
+    ModelRc::from(Rc::new(VecModel::from(names)))
+}
+
+/// Map a [`CardDesign`] to its index in the Settings ComboBox.
 pub fn card_design_to_index(design: CardDesign) -> i32 {
     CardDesign::ALL
         .iter()
@@ -460,7 +466,7 @@ pub fn card_design_to_index(design: CardDesign) -> i32 {
         .unwrap_or(0) as i32
 }
 
-/// Map a place in the Card tab to its [`CardDesign`].
+/// Map a Slint ComboBox index to a [`CardDesign`].
 pub fn card_design_from_index(index: i32) -> CardDesign {
     usize::try_from(index)
         .ok()
@@ -521,6 +527,7 @@ pub fn apply_form_to_window(
     window.set_poll_interval_seconds(draft.poll_interval_seconds);
     window.set_amber_below(draft.amber_below);
     window.set_red_below(draft.red_below);
+    window.set_card_design_index(card_design_to_index(draft.card_design));
 
     let p = draft.provider(selected_provider);
     window.set_selected_provider_index(provider_to_index(selected_provider));
@@ -545,7 +552,6 @@ pub fn apply_form_to_window(
     window.set_quiet_hours_end(SharedString::from(draft.quiet_hours_end.as_str()));
 
     window.set_taskbar_enabled(draft.taskbar.enabled);
-    window.set_card_design_index(card_design_to_index(draft.card_design));
 }
 
 /// Read the current widget values from `window` into `pending`'s draft for `selected_provider`.
@@ -559,6 +565,7 @@ pub fn read_window_into_pending(
         draft.poll_interval_seconds = window.get_poll_interval_seconds();
         draft.amber_below = window.get_amber_below();
         draft.red_below = window.get_red_below();
+        draft.card_design = card_design_from_index(window.get_card_design_index());
 
         let p = draft.provider_mut(selected_provider);
         p.enabled = window.get_provider_enabled();
@@ -575,7 +582,6 @@ pub fn read_window_into_pending(
         draft.quiet_hours_end = window.get_quiet_hours_end().to_string();
 
         draft.taskbar.enabled = window.get_taskbar_enabled();
-        draft.card_design = card_design_from_index(window.get_card_design_index());
     });
     window.set_dirty(pending.is_dirty());
 }

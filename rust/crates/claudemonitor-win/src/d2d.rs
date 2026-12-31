@@ -6,7 +6,6 @@
 use std::f32::consts::{FRAC_PI_2, TAU};
 use std::ffi::c_void;
 use std::io::Cursor;
-use std::ops::Range;
 use std::ptr;
 use std::sync::OnceLock;
 
@@ -141,57 +140,6 @@ impl BgraBitmap {
         }
         out
     }
-
-    /// Return a smaller copy that fits in this space and keeps its shape.
-    ///
-    /// Each new pixel is the mean of the pixels that it replaces, so thin lines stay visible.
-    pub fn shrunk_to_fit(&self, max_width: u32, max_height: u32) -> BgraBitmap {
-        let scale = f64::min(
-            f64::from(max_width) / f64::from(self.width.max(1)),
-            f64::from(max_height) / f64::from(self.height.max(1)),
-        );
-        if scale >= 1.0 {
-            return self.clone();
-        }
-        let shrunk = |length: u32| (f64::from(length) * scale).round().max(1.0) as u32;
-        let (width, height) = (shrunk(self.width), shrunk(self.height));
-        let mut pixels = Vec::with_capacity((width * height * 4) as usize);
-        for y in 0..height {
-            let rows = source_range(y, height, self.height);
-            for x in 0..width {
-                let columns = source_range(x, width, self.width);
-                pixels.extend(self.mean_pixel(columns, rows.clone()));
-            }
-        }
-        BgraBitmap {
-            width,
-            height,
-            pixels,
-        }
-    }
-
-    /// Return the mean of the pixels in these columns and rows.
-    fn mean_pixel(&self, columns: Range<u32>, rows: Range<u32>) -> [u8; 4] {
-        let count = (columns.len() * rows.len()) as u32;
-        let mut sums = [0u32; 4];
-        for y in rows {
-            let start = ((y * self.width + columns.start) * 4) as usize;
-            let row = &self.pixels[start..start + columns.len() * 4];
-            for pixel in row.as_chunks::<4>().0 {
-                for (sum, &byte) in sums.iter_mut().zip(pixel) {
-                    *sum += u32::from(byte);
-                }
-            }
-        }
-        sums.map(|sum| ((sum + count / 2) / count) as u8)
-    }
-}
-
-/// Return the pixels of a long side that one pixel of the shorter side replaces.
-fn source_range(index: u32, short: u32, long: u32) -> Range<u32> {
-    let start = index * long / short;
-    let end = (index + 1) * long / short;
-    start..end.max(start + 1)
 }
 
 /// Straight-alpha 32bpp RGBA bitmap (top-down row order), ready for `slint::Image::from_rgba8`.
