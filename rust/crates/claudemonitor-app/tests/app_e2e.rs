@@ -21,8 +21,9 @@ use claudemonitor_app::workers::{self, CliProcess, LogRoots, NudgeRequest};
 use claudemonitor_core::cli_command::{cli_arguments, format_command_line};
 use claudemonitor_core::config::Config;
 use claudemonitor_core::models::{
-    AllowanceFilter, AllowanceKind, AllowancePeriod, EffortLevel, FetchError, NudgeReason,
-    ProviderId, Reading, Rect, SurfaceFailureReason, SurfaceId, UsageCardView, UsageWindow,
+    AllowanceFilter, AllowanceKind, AllowanceObservation, AllowancePeriod, EffortLevel, FetchError,
+    NudgeReason, ProviderId, Reading, Rect, SurfaceFailureReason, SurfaceId, UsageCardView,
+    UsageWindow,
 };
 use claudemonitor_core::placement::place_taskbar_label;
 use claudemonitor_core::state::{AppState, Effect, Msg};
@@ -1422,5 +1423,50 @@ fn clicks_and_hovers_that_wait_together_leave_the_card_as_the_last_one_asked() {
         assert_eq!(runtime.executor().card_visible, expected, "case {number}");
         assert_eq!(runtime.state().card_open, expected, "case {number}");
         assert_eq!(toggle.is_open(), expected, "case {number}");
+    }
+}
+
+#[test]
+fn both_periods_show_an_early_reset_just_after_the_24_hour_cutoff() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = AllowanceHistoryStore::new(dir.path().join("history.sqlite3"));
+    let now = Utc.with_ymd_and_hms(2026, 12, 30, 12, 0, 0).unwrap();
+    let cutoff = now - Duration::hours(24);
+    let reset_seen = cutoff + Duration::minutes(1);
+    for (observed_at, used, resets_at) in [
+        (cutoff - Duration::minutes(1), 50.0, now + Duration::days(3)),
+        (reset_seen, 0.0, reset_seen + Duration::days(7)),
+    ] {
+        store
+            .record(&AllowanceObservation {
+                provider: ProviderId::Codex,
+                observed_at: ObservedAt(observed_at),
+                poll_interval_seconds: 60,
+                five_hour: None,
+                seven_day: Some(UsageWindow {
+                    utilization_pct: used,
+                    resets_at: Some(ResetsAt(resets_at)),
+                }),
+                fetch_error: None,
+            })
+            .unwrap();
+    }
+
+    for period in [AllowancePeriod::Hours24, AllowancePeriod::Days7] {
+        let filter = AllowanceFilter {
+            window: AllowanceKind::SevenDay,
+            period,
+        };
+        let msg = workers::load_allowance_report(&store, filter, now, &[ProviderId::Codex]);
+        let Msg::AllowanceLoaded(report) = msg else {
+            panic!("the worker sends the report");
+        };
+        let codex = report
+            .providers
+            .iter()
+            .find(|chart| chart.provider == ProviderId::Codex)
+            .expect("codex chart");
+        let resets: Vec<_> = codex.resets.iter().map(|r| r.timestamp).collect();
+        assert_eq!(resets, [reset_seen], "{period:?}");
     }
 }

@@ -15,8 +15,7 @@ use claudemonitor_core::cli_command::{cli_arguments, parse_cli_reply};
 use claudemonitor_core::config::Config;
 use claudemonitor_core::gemini_log::merge_gemini_records;
 use claudemonitor_core::models::{
-    AllowanceFilter, AllowancePeriod, CliReply, EffortLevel, FetchError, NudgeReason, ProviderId,
-    Reading,
+    AllowanceFilter, CliReply, EffortLevel, FetchError, NudgeReason, ProviderId, Reading,
 };
 use claudemonitor_core::projects::build_local_usage_report;
 use claudemonitor_core::session_logs::{
@@ -355,10 +354,8 @@ pub fn load_allowance_report(
     now: DateTime<Utc>,
     enabled: &[ProviderId],
 ) -> Msg {
-    let since = match filter.period {
-        AllowancePeriod::Hours24 => now - ChronoDuration::hours(24),
-        AllowancePeriod::Days7 => now - ChronoDuration::days(7),
-    };
+    // The report needs the readings before the period to find a reset at its start.
+    let since = filter.period.start(now) - ChronoDuration::days(1);
     let snapshot = match store.read_snapshot(since, now) {
         Ok(s) => s,
         Err(err) => {

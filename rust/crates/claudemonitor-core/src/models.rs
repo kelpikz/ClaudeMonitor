@@ -1,6 +1,6 @@
 //! Shared domain types exchanged across core, sources, Windows surfaces, and UI.
 
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, Duration, Utc};
 use serde::{Deserialize, Serialize};
 
 use crate::time::{ObservedAt, ResetsAt};
@@ -442,6 +442,16 @@ pub enum AllowancePeriod {
     Days7,
 }
 
+impl AllowancePeriod {
+    /// Return the start of the period that ends at `now`.
+    pub fn start(self, now: DateTime<Utc>) -> DateTime<Utc> {
+        match self {
+            Self::Hours24 => now - Duration::hours(24),
+            Self::Days7 => now - Duration::days(7),
+        }
+    }
+}
+
 /// Active filters on the Usage tab.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct AllowanceFilter {
@@ -473,7 +483,7 @@ pub struct AllowanceSegment {
     pub continues_window: bool,
 }
 
-/// Confirmed reset marker on the allowance history chart.
+/// Marker of a planned or an early reset on the allowance history chart.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct AllowanceResetMarker {
     pub timestamp: DateTime<Utc>,

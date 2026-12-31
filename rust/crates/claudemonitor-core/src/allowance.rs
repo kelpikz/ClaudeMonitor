@@ -5,9 +5,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use chrono::{DateTime, Duration, Utc};
 
 use crate::models::{
-    AllowanceFilter, AllowanceKind, AllowanceObservation, AllowancePeriod, AllowancePoint,
-    AllowanceReport, AllowanceResetMarker, AllowanceSegment, ProviderAllowanceChart, ProviderId,
-    UsageWindow,
+    AllowanceFilter, AllowanceKind, AllowanceObservation, AllowancePoint, AllowanceReport,
+    AllowanceResetMarker, AllowanceSegment, ProviderAllowanceChart, ProviderId, UsageWindow,
 };
 use crate::time::ResetsAt;
 use crate::view::stale_threshold_seconds;
@@ -81,6 +80,8 @@ pub fn reduce_points(
 }
 
 /// Build the full Usage tab [`AllowanceReport`] from persisted observations.
+///
+/// Observations from before the period are not drawn, but they show a reset at its start.
 pub fn build_allowance_report(
     observations: &[AllowanceObservation],
     latest: &[AllowanceObservation],
@@ -89,10 +90,7 @@ pub fn build_allowance_report(
     now: DateTime<Utc>,
     enabled: &[ProviderId],
 ) -> AllowanceReport {
-    let range_start = match filter.period {
-        AllowancePeriod::Hours24 => now - Duration::hours(24),
-        AllowancePeriod::Days7 => now - Duration::days(7),
-    };
+    let range_start = filter.period.start(now);
 
     let latest_map: BTreeMap<ProviderId, &AllowanceObservation> =
         latest.iter().map(|row| (row.provider, row)).collect();
@@ -104,15 +102,12 @@ pub fn build_allowance_report(
         let is_enabled = enabled.contains(&provider);
         let mut selected: Vec<&AllowanceObservation> = observations
             .iter()
-            .filter(|row| {
-                row.provider == provider
-                    && row.observed_at.0 >= range_start
-                    && row.observed_at.0 <= now
-            })
+            .filter(|row| row.provider == provider && row.observed_at.0 <= now)
             .collect();
         selected.sort_by_key(|row| row.observed_at.0);
 
-        let (segments, resets) = build_series(&selected, filter.window);
+        let (mut segments, mut resets) = build_series(&selected, filter.window);
+        trim_to_start(&mut segments, &mut resets, range_start);
         let attempt = latest_map.get(&provider).copied();
         let success = good_map.get(&provider).copied();
         let chart = build_provider_chart(
@@ -219,13 +214,22 @@ fn starts_new_window(old: &LimitReading, new: &LimitReading) -> bool {
     old.used_pct > 0.0 && (reset_moved(old.resets_at, new.resets_at) || (reset_passed && dropped))
 }
 
-/// Return the reset time that passed between `old` and `new`, when the readings confirm it.
-fn confirmed_reset(old: &LimitReading, new: &LimitReading) -> Option<DateTime<Utc>> {
-    let reset = old.resets_at?.0;
-    let passed = old.observed_at <= reset && reset <= new.observed_at;
-    let replaced = new.resets_at.is_none_or(|next| reset < next.0);
-    let moved = reset_moved(old.resets_at, new.resets_at);
-    (old.used_pct > 0.0 && passed && replaced && moved).then_some(reset)
+/// Return where to mark a reset between `old` and `new`, when the readings confirm one.
+///
+/// The exact time of an early reset is not known, so the first reading after it stands for it.
+fn reset_mark(old: &LimitReading, new: &LimitReading) -> Option<DateTime<Utc>> {
+    let planned = old.resets_at?.0;
+    if old.used_pct <= 0.0 || !reset_moved(old.resets_at, new.resets_at) {
+        return None;
+    }
+    if planned > new.observed_at {
+        let dropped = new.used_pct < old.used_pct;
+        // A used limit without a reset time is an incomplete reading, not a new window.
+        let is_complete = new.resets_at.is_some() || new.used_pct == 0.0;
+        return (dropped && is_complete).then_some(new.observed_at);
+    }
+    let replaced = new.resets_at.is_none_or(|next| planned < next.0);
+    (old.observed_at <= planned && replaced).then_some(planned)
 }
 
 /// Split the readings of one limit into chart lines, and collect its resets.
@@ -259,12 +263,25 @@ fn build_series(
                 used_pct: reading.used_pct,
             });
         }
-        if let Some(timestamp) = previous.and_then(|old| confirmed_reset(old, reading)) {
+        if let Some(timestamp) = previous.and_then(|old| reset_mark(old, reading)) {
             resets.push(AllowanceResetMarker { timestamp });
         }
         previous = Some(reading);
     }
     (segments, resets)
+}
+
+/// Leave out the points and resets from before `start`.
+fn trim_to_start(
+    segments: &mut Vec<AllowanceSegment>,
+    resets: &mut Vec<AllowanceResetMarker>,
+    start: DateTime<Utc>,
+) {
+    for segment in segments.iter_mut() {
+        segment.points.retain(|point| point.timestamp >= start);
+    }
+    segments.retain(|segment| !segment.points.is_empty());
+    resets.retain(|reset| reset.timestamp >= start);
 }
 
 #[allow(clippy::too_many_arguments)]
