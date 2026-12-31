@@ -607,7 +607,7 @@ fn reducer_end_to_end_poll_nudge_notify_manual_run_settings_and_quit() {
     new_cfg.codex.enabled = true;
     let fx_cfg = reduce(
         &mut state,
-        Msg::SettingsApplied(new_cfg),
+        Msg::SettingsApplied(Box::new(new_cfg)),
         t0 + Duration::seconds(21),
         (12, 0),
     );

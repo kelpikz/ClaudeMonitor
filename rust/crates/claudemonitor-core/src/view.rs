@@ -7,8 +7,8 @@ use chrono::{DateTime, Duration, Utc};
 use crate::config::{Config, ThresholdsConfig};
 use crate::models::{
     AllowanceKind, FetchError, Forecast, IconColor, LabelSegment, ProviderId, ProviderView,
-    Reading, SurfaceFailureReason, SurfaceId, TaskbarLabelView, TrayView, UsageCardView,
-    UsageWindow, WindowView,
+    Reading, SurfaceFailureReason, SurfaceId, TaskbarItem, TaskbarLabelView, TrayView,
+    UsageCardView, UsageWindow, WindowView,
 };
 use crate::time::ObservedAt;
 use crate::wording::{
@@ -387,8 +387,9 @@ fn build_usable_view(
     };
 
     let (pct_str, compact_reset) = usage_text_parts(headline.1, ctx.now);
-    let stale_marker = if is_stale { " *" } else { "" };
-    let taskbar_text = format!("{pct_str}{stale_marker} ({compact_reset})");
+    let shown_items = ctx.config.taskbar.items(reading.provider);
+    let taskbar_values = taskbar_row_values(reading, shown_items, ctx.now);
+    let taskbar_text = join_taskbar_values(&taskbar_values, is_stale);
     let base_tray = format!("{pct_str} ({compact_reset})");
     let tray_line = match headline.0 {
         AllowanceKind::FiveHour => tray_line_with_week(&base_tray, reading.seven_day.as_ref()),
@@ -598,6 +599,87 @@ fn usage_text_parts(window: &UsageWindow, now: DateTime<Utc>) -> (String, String
         format!("{rem}%"),
         format_countdown_compact(window.resets_at, now),
     )
+}
+
+/// Write the chosen values of one taskbar row. The list is empty when the reading has no limits.
+pub fn taskbar_row_values(
+    reading: &Reading,
+    items: &[TaskbarItem],
+    now: DateTime<Utc>,
+) -> Vec<(TaskbarItem, String)> {
+    let values = taskbar_values(reading, items, now);
+    if !values.is_empty() {
+        return values;
+    }
+    // The account has none of the chosen values, so the row shows the limit it has.
+    let Some((kind, window)) = headline_window(reading) else {
+        return values;
+    };
+    let (left, reset) = usage_text_parts(window, now);
+    let (left_item, reset_item) = match kind {
+        AllowanceKind::FiveHour => (TaskbarItem::FiveHourLeft, TaskbarItem::FiveHourReset),
+        AllowanceKind::SevenDay => (TaskbarItem::WeekLeft, TaskbarItem::WeekReset),
+    };
+    vec![(left_item, left), (reset_item, format!("({reset})"))]
+}
+
+/// Write one value of the taskbar label on its own, or `None` when the account does not have it.
+pub fn taskbar_item_text(
+    reading: &Reading,
+    item: TaskbarItem,
+    now: DateTime<Utc>,
+) -> Option<String> {
+    let window = match item {
+        TaskbarItem::FiveHourLeft | TaskbarItem::FiveHourReset => &reading.five_hour,
+        TaskbarItem::WeekLeft | TaskbarItem::WeekReset => &reading.seven_day,
+    };
+    let (left, reset) = usage_text_parts(window.as_ref()?, now);
+    Some(match item {
+        TaskbarItem::FiveHourLeft | TaskbarItem::WeekLeft => left,
+        TaskbarItem::FiveHourReset | TaskbarItem::WeekReset => reset,
+    })
+}
+
+/// Write the chosen values of one taskbar row, without those that the account does not have.
+///
+/// Weekly values say "week". A reset time directly after the percentage of its own window is
+/// in parentheses and needs no name.
+fn taskbar_values(
+    reading: &Reading,
+    items: &[TaskbarItem],
+    now: DateTime<Utc>,
+) -> Vec<(TaskbarItem, String)> {
+    let mut values = Vec::with_capacity(items.len());
+    let mut previous = None;
+    for &item in items {
+        let Some(text) = taskbar_item_text(reading, item, now) else {
+            continue;
+        };
+        let text = match (previous, item) {
+            (Some(TaskbarItem::FiveHourLeft), TaskbarItem::FiveHourReset)
+            | (Some(TaskbarItem::WeekLeft), TaskbarItem::WeekReset) => format!("({text})"),
+            (_, TaskbarItem::FiveHourLeft | TaskbarItem::FiveHourReset) => text,
+            (_, TaskbarItem::WeekLeft | TaskbarItem::WeekReset) => format!("week {text}"),
+        };
+        values.push((item, text));
+        previous = Some(item);
+    }
+    values
+}
+
+/// Join the values of one taskbar row, and mark an old reading after the first value.
+fn join_taskbar_values(values: &[(TaskbarItem, String)], is_stale: bool) -> String {
+    let mut text = String::new();
+    for (index, (_, value)) in values.iter().enumerate() {
+        if index > 0 {
+            text.push_str(if value.starts_with('(') { " " } else { " · " });
+        }
+        text.push_str(value);
+        if index == 0 && is_stale {
+            text.push_str(" *");
+        }
+    }
+    text
 }
 
 fn tray_line_with_week(five_hour_text: &str, seven_day: Option<&UsageWindow>) -> String {

@@ -395,12 +395,7 @@ fn surface_recovered_clears_the_failure_and_renders_once() {
 fn applied_settings_clear_the_taskbar_failure() {
     let mut state = AppState::new(Config::default());
     reduce(&mut state, taskbar_failed(), t0(), NOON);
-    reduce(
-        &mut state,
-        Msg::SettingsApplied(Config::default()),
-        t0(),
-        NOON,
-    );
+    reduce(&mut state, Msg::SettingsApplied(Box::default()), t0(), NOON);
     assert!(state.taskbar_healthy());
 }
 
@@ -457,7 +452,12 @@ fn applied_settings_reschedule_the_pending_poll() {
     let ok = healthy(t0(), window(10.0, None), None);
     reduce(&mut state, Msg::Fetched(ok), t0(), NOON);
     config.polling.interval_seconds = 60;
-    reduce(&mut state, Msg::SettingsApplied(config), t0(), NOON);
+    reduce(
+        &mut state,
+        Msg::SettingsApplied(Box::new(config)),
+        t0(),
+        NOON,
+    );
     let next = state.scheduler.get(ProviderId::Claude).next_poll_at();
     assert_eq!(next.unwrap().0, t0() + secs(60));
 }
@@ -607,7 +607,12 @@ fn a_provider_switched_off_during_a_nudge_is_not_fetched() {
     reduce(&mut state, Msg::UserRefresh, t0(), NOON);
     let mut config = Config::default();
     config.claude.enabled = false;
-    reduce(&mut state, Msg::SettingsApplied(config), t0(), NOON);
+    reduce(
+        &mut state,
+        Msg::SettingsApplied(Box::new(config)),
+        t0(),
+        NOON,
+    );
     let end = t0() + secs(5);
     let effects = reduce(&mut state, nudge_finished(false, true, end), end, NOON);
     assert!(!starts_fetch(&effects));
@@ -744,7 +749,7 @@ fn disabled_provider_sends_no_alerts_and_keeps_no_old_baseline() {
 
     let mut off = Config::default();
     off.claude.enabled = false;
-    reduce(&mut state, Msg::SettingsApplied(off), t0(), NOON);
+    reduce(&mut state, Msg::SettingsApplied(Box::new(off)), t0(), NOON);
     for used in [10.0, 95.0, 10.0] {
         assert_eq!(
             notification_count(&reduce(&mut state, reading(used), t0(), NOON)),
@@ -752,12 +757,7 @@ fn disabled_provider_sends_no_alerts_and_keeps_no_old_baseline() {
         );
     }
 
-    reduce(
-        &mut state,
-        Msg::SettingsApplied(Config::default()),
-        t0(),
-        NOON,
-    );
+    reduce(&mut state, Msg::SettingsApplied(Box::default()), t0(), NOON);
     assert_eq!(
         notification_count(&reduce(&mut state, reading(95.0), t0(), NOON)),
         0

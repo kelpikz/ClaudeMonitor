@@ -3,12 +3,14 @@
 //! It talks to the application only through the [`Inbox`], so tests run it without a desktop.
 
 use std::cell::RefCell;
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
 
-use claudemonitor_core::config::Config;
-use claudemonitor_core::models::{EffortLevel, ProviderId};
+use chrono::Utc;
+use claudemonitor_core::config::{Config, TaskbarConfig};
+use claudemonitor_core::models::{EffortLevel, ProviderId, Reading};
 use claudemonitor_core::state::{AppState, Msg};
 use claudemonitor_sources::ProviderRegistry;
 use claudemonitor_win::d2d::RgbaBitmap;
@@ -17,6 +19,7 @@ use slint::{CloseRequestResponse, ComponentHandle, PlatformError, SharedString};
 
 use crate::SettingsWindow;
 use crate::inbox::Inbox;
+use crate::label_editor::{EditorInput, LabelEditor};
 use crate::logging::default_log_dir;
 use crate::settings_bridge::{
     PendingSettings, ProjectFilter, SettingsCommit, TAB_USAGE, allowance_filter_from_indices,
@@ -73,6 +76,9 @@ struct DialogState {
     visible: bool,
     /// The running configuration, which Apply puts the edits into.
     last_config: Config,
+    /// The last usable readings, for the label editor.
+    readings: BTreeMap<ProviderId, Reading>,
+    label_editor: LabelEditor,
     /// The taskbar switch as the application last had it.
     seen_taskbar_enabled: bool,
 }
@@ -92,6 +98,8 @@ impl SettingsDialog {
         if let Some(icon) = crate::app_icon::application_slint_icon() {
             window.set_app_icon(icon);
         }
+        let dpi = dpi_from_scale_factor(window.window().scale_factor());
+        let label_editor = LabelEditor::new(&window, dpi);
         let dialog = Self {
             window: Rc::new(window),
             state: Rc::new(RefCell::new(DialogState {
@@ -100,11 +108,14 @@ impl SettingsDialog {
                 project_filter: ProjectFilter::All,
                 visible: false,
                 last_config: config.clone(),
+                readings: BTreeMap::new(),
+                label_editor,
                 seen_taskbar_enabled: config.taskbar.enabled,
             })),
             deps,
         };
         dialog.connect_form_callbacks();
+        dialog.connect_taskbar_callbacks();
         dialog.connect_provider_callbacks();
         dialog.connect_live_tab_callbacks();
         dialog.connect_closing_callbacks();
@@ -181,6 +192,7 @@ impl SettingsDialog {
         {
             let mut d = self.state.borrow_mut();
             d.pending.discard();
+            d.label_editor.reset();
             d.visible = false;
         }
         self.window.set_validation_error(SharedString::new());
@@ -198,7 +210,7 @@ impl SettingsDialog {
             d.seen_taskbar_enabled = enabled;
             d.last_config.taskbar.enabled = enabled;
             d.pending.rebase_taskbar(enabled);
-            (d.pending.draft().taskbar_enabled, d.pending.is_dirty())
+            (d.pending.draft().taskbar.enabled, d.pending.is_dirty())
         };
         self.window.set_taskbar_enabled(shown);
         self.window.set_dirty(dirty);
@@ -206,6 +218,8 @@ impl SettingsDialog {
 
     /// Put everything that is not a pending edit into the window.
     fn sync_live_views(&self, state: &AppState, chart: Option<&RgbaBitmap>) {
+        self.state.borrow_mut().readings = state.last_good_readings.clone();
+        self.show_label_editor();
         let d = self.state.borrow();
         sync_live_views_to_window(
             &self.window,
@@ -214,6 +228,33 @@ impl SettingsDialog {
             d.project_filter,
             chart,
         );
+    }
+
+    /// Show the pending layout of the taskbar label, with icons for the current monitor.
+    fn show_label_editor(&self) {
+        let dpi = dpi_from_scale_factor(self.window.window().scale_factor());
+        self.use_label_editor(|editor, window, input| {
+            editor.follow_dpi(dpi);
+            editor.show(window, input);
+        });
+    }
+
+    /// Call `action` with the label editor and the data that it shows.
+    fn use_label_editor<T>(
+        &self,
+        action: impl FnOnce(&mut LabelEditor, &SettingsWindow, &EditorInput) -> T,
+    ) -> T {
+        let d = &mut *self.state.borrow_mut();
+        let form = d.pending.draft();
+        let mut tracked = ProviderId::ALL.to_vec();
+        tracked.retain(|&provider| form.provider(provider).enabled);
+        let input = EditorInput {
+            taskbar: &form.taskbar,
+            tracked,
+            readings: &d.readings,
+            now: Utc::now(),
+        };
+        action(&mut d.label_editor, &self.window, &input)
     }
 
     /// Put the pending edits into the window's controls.
@@ -262,7 +303,9 @@ impl SettingsDialog {
                     }
                     d.last_config = commit.config.clone();
                     if commit.config_changed {
-                        self.deps.inbox.send(Msg::SettingsApplied(commit.config));
+                        self.deps
+                            .inbox
+                            .send(Msg::SettingsApplied(Box::new(commit.config)));
                     }
                     saved
                 }
@@ -287,6 +330,7 @@ impl SettingsDialog {
         let dialog = self.clone();
         self.window.on_form_edited(move || {
             dialog.read_form();
+            dialog.show_label_editor();
             dialog.window.set_validation_error(SharedString::new());
         });
 
@@ -302,6 +346,67 @@ impl SettingsDialog {
             let _ = std::fs::create_dir_all(&dir);
             open_in_shell(&dir);
         });
+    }
+
+    /// Connect the label editor of the Taskbar tab.
+    fn connect_taskbar_callbacks(&self) {
+        let dialog = self.clone();
+        self.window.on_label_pointer_pressed(move |x, y| {
+            dialog.use_label_editor(|editor, window, input| editor.press(window, input, (x, y)));
+        });
+        let dialog = self.clone();
+        self.window.on_label_pointer_moved(move |x, y| {
+            dialog.use_label_editor(|editor, window, input| editor.move_to(window, input, (x, y)));
+        });
+        let dialog = self.clone();
+        self.window.on_label_pointer_released(move |x, y| {
+            let changed = dialog
+                .use_label_editor(|editor, window, input| editor.release(window, input, (x, y)));
+            if let Some(taskbar) = changed {
+                dialog.edit_taskbar(taskbar);
+            }
+            dialog.show_label_editor();
+            // The part below the pointer is another one now.
+            dialog.use_label_editor(|editor, window, input| editor.move_to(window, input, (x, y)));
+        });
+        let dialog = self.clone();
+        self.window.on_label_pointer_cancelled(move || {
+            dialog.use_label_editor(|editor, _, _| editor.cancel());
+            dialog.show_label_editor();
+        });
+        let dialog = self.clone();
+        self.window.on_label_key_used(move |key| {
+            let result =
+                dialog.use_label_editor(|editor, window, input| editor.key(window, input, key));
+            if let Some(taskbar) = result.changed {
+                dialog.edit_taskbar(taskbar);
+            }
+            dialog.show_label_editor();
+            result.is_used
+        });
+        let dialog = self.clone();
+        self.window.on_label_reset_clicked(move || {
+            let enabled = dialog.window.get_taskbar_enabled();
+            dialog.edit_taskbar(TaskbarConfig {
+                enabled,
+                ..TaskbarConfig::default()
+            });
+            dialog.show_label_editor();
+        });
+        let dialog = self.clone();
+        self.window
+            .on_label_editor_resized(move || dialog.show_label_editor());
+    }
+
+    /// Put a new layout of the taskbar label into the pending edits.
+    fn edit_taskbar(&self, taskbar: TaskbarConfig) {
+        let dirty = {
+            let pending = &mut self.state.borrow_mut().pending;
+            pending.edit(|form| form.taskbar = taskbar);
+            pending.is_dirty()
+        };
+        self.window.set_dirty(dirty);
+        self.window.set_validation_error(SharedString::new());
     }
 
     /// Connect the controls of the Providers tab.

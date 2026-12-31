@@ -147,6 +147,51 @@ pub enum AllowanceKind {
     SevenDay,
 }
 
+/// One value that a provider's row in the taskbar label can show.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TaskbarItem {
+    FiveHourLeft,
+    FiveHourReset,
+    WeekLeft,
+    WeekReset,
+}
+
+impl TaskbarItem {
+    /// Every value in the default order.
+    pub const ALL: [TaskbarItem; 4] = [
+        TaskbarItem::FiveHourLeft,
+        TaskbarItem::FiveHourReset,
+        TaskbarItem::WeekLeft,
+        TaskbarItem::WeekReset,
+    ];
+
+    /// Name of this value in `config.toml`.
+    pub const fn key(self) -> &'static str {
+        match self {
+            TaskbarItem::FiveHourLeft => "five_hour_left",
+            TaskbarItem::FiveHourReset => "five_hour_reset",
+            TaskbarItem::WeekLeft => "week_left",
+            TaskbarItem::WeekReset => "week_reset",
+        }
+    }
+
+    /// Name of this value in the settings window.
+    pub const fn label(self) -> &'static str {
+        match self {
+            TaskbarItem::FiveHourLeft => "5h left",
+            TaskbarItem::FiveHourReset => "5h reset",
+            TaskbarItem::WeekLeft => "Week left",
+            TaskbarItem::WeekReset => "Week reset",
+        }
+    }
+
+    /// Return the value with this `config.toml` name.
+    pub fn from_key(key: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|item| item.key() == key)
+    }
+}
+
 /// One allowance window reading from a provider API.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct UsageWindow {

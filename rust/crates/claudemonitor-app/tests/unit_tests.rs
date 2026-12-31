@@ -646,7 +646,7 @@ fn a_saved_poll_reloads_the_open_usage_tab_only() {
 
     let mut config = Config::default();
     config.polling.interval_seconds = 120;
-    targets.perform(WriteJob::SaveConfig(config));
+    targets.perform(WriteJob::SaveConfig(Box::new(config)));
     assert_eq!(
         ConfigStore::new(config_path)
             .load_or_seed()
@@ -838,16 +838,16 @@ fn a_taskbar_switch_from_outside_moves_the_baseline_and_an_untouched_draft() {
     let config = Config::default();
     let mut pending = PendingSettings::from_config(&config, false);
     pending.rebase_taskbar(false);
-    assert!(!pending.draft().taskbar_enabled);
+    assert!(!pending.draft().taskbar.enabled);
     assert!(!pending.is_dirty());
 
     // The user has already changed the switch here, so the draft stays.
     let mut pending = PendingSettings::from_config(&config, false);
-    pending.edit(|form| form.taskbar_enabled = false);
+    pending.edit(|form| form.taskbar.enabled = false);
     pending.rebase_taskbar(false);
-    assert!(!pending.draft().taskbar_enabled);
+    assert!(!pending.draft().taskbar.enabled);
     pending.rebase_taskbar(true);
-    assert!(pending.draft().taskbar_enabled);
+    assert!(pending.draft().taskbar.enabled);
 }
 
 #[test]

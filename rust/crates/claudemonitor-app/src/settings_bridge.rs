@@ -2,7 +2,7 @@
 
 use std::rc::Rc;
 
-use claudemonitor_core::config::{Config, ProviderConfig};
+use claudemonitor_core::config::{Config, ProviderConfig, TaskbarConfig};
 use claudemonitor_core::models::{
     AllowanceFilter, AllowanceKind, AllowancePeriod, AllowanceReport, EffortLevel,
     LocalUsageReport, ProviderId, ProviderLocalSummary, SurfaceId,
@@ -68,7 +68,7 @@ pub struct SettingsForm {
     pub quiet_hours_enabled: bool,
     pub quiet_hours_start: String,
     pub quiet_hours_end: String,
-    pub taskbar_enabled: bool,
+    pub taskbar: TaskbarConfig,
 }
 
 impl SettingsForm {
@@ -87,7 +87,7 @@ impl SettingsForm {
             quiet_hours_enabled: config.alerts.quiet_hours_enabled,
             quiet_hours_start: config.alerts.quiet_hours_start.clone(),
             quiet_hours_end: config.alerts.quiet_hours_end.clone(),
-            taskbar_enabled: config.taskbar.enabled,
+            taskbar: config.taskbar.clone(),
         }
     }
 
@@ -211,10 +211,10 @@ impl PendingSettings {
     ///
     /// The draft follows it, unless the user has already changed that switch in the dialog.
     pub fn rebase_taskbar(&mut self, enabled: bool) {
-        if self.draft.taskbar_enabled == self.baseline.taskbar_enabled {
-            self.draft.taskbar_enabled = enabled;
+        if self.draft.taskbar.enabled == self.baseline.taskbar.enabled {
+            self.draft.taskbar.enabled = enabled;
         }
-        self.baseline.taskbar_enabled = enabled;
+        self.baseline.taskbar.enabled = enabled;
     }
 
     /// Mark the committed "Start with Windows" value as not saved, so that Apply tries it again.
@@ -273,7 +273,7 @@ impl PendingSettings {
         next.alerts.quiet_hours_enabled = self.draft.quiet_hours_enabled;
         next.alerts.quiet_hours_start = self.draft.quiet_hours_start.trim().to_string();
         next.alerts.quiet_hours_end = self.draft.quiet_hours_end.trim().to_string();
-        next.taskbar.enabled = self.draft.taskbar_enabled;
+        next.taskbar = self.draft.taskbar.clone();
         next.sanitize();
 
         let config_changed = &next != base_config;
@@ -330,6 +330,9 @@ pub fn format_low_thresholds(levels: &[u8]) -> String {
 pub fn taskbar_status_text(state: &AppState) -> String {
     if !state.config.taskbar.enabled {
         return "Hidden: turned off".to_string();
+    }
+    if state.taskbar_providers().is_empty() {
+        return "Hidden: no provider to show".to_string();
     }
     if let Some(reason) = state.surface_failures.get(&SurfaceId::TaskbarLabel) {
         return format!("Hidden: {}", reason.display_reason());
@@ -519,7 +522,7 @@ pub fn apply_form_to_window(
     window.set_quiet_hours_start(SharedString::from(draft.quiet_hours_start.as_str()));
     window.set_quiet_hours_end(SharedString::from(draft.quiet_hours_end.as_str()));
 
-    window.set_taskbar_enabled(draft.taskbar_enabled);
+    window.set_taskbar_enabled(draft.taskbar.enabled);
 }
 
 /// Read the current widget values from `window` into `pending`'s draft for `selected_provider`.
@@ -548,7 +551,7 @@ pub fn read_window_into_pending(
         draft.quiet_hours_start = window.get_quiet_hours_start().to_string();
         draft.quiet_hours_end = window.get_quiet_hours_end().to_string();
 
-        draft.taskbar_enabled = window.get_taskbar_enabled();
+        draft.taskbar.enabled = window.get_taskbar_enabled();
     });
     window.set_dirty(pending.is_dirty());
 }

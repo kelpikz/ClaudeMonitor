@@ -8,6 +8,8 @@ slint::include_modules!();
 
 pub mod app_icon;
 pub mod inbox;
+pub mod label_editor;
+pub mod label_layout;
 pub mod live;
 pub mod logging;
 pub mod poll_cmd;

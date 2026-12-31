@@ -6,20 +6,23 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
 
-use chrono::{TimeZone, Utc};
+use chrono::{Duration, TimeZone, Utc};
 use claudemonitor_app::inbox::{Inbox, InboxReceiver, noop_waker};
 use claudemonitor_app::settings_dialog::{SettingsDialog, SettingsDialogDeps};
-use claudemonitor_core::config::Config;
+use claudemonitor_app::{EditorCursor, EditorKey, EditorLook, EditorPart};
+use claudemonitor_core::config::{Config, TaskbarConfig};
 use claudemonitor_core::models::{
-    AllowanceFilter, AllowanceKind, AllowancePeriod, CliReply, EffortLevel, ProviderId,
+    AllowanceFilter, AllowanceKind, AllowancePeriod, CliReply, EffortLevel, ProviderId, Reading,
+    TaskbarItem, UsageWindow,
 };
 use claudemonitor_core::state::{AppState, Msg, reduce};
+use claudemonitor_core::time::{ObservedAt, ResetsAt};
 use claudemonitor_sources::ProviderRegistry;
 use claudemonitor_win::error::WinError;
 use claudemonitor_win::platform::{AutostartManager, AutostartStore};
 use slint::platform::software_renderer::{MinimalSoftwareWindow, RepaintBufferType};
 use slint::platform::{Platform, WindowAdapter, update_timers_and_animations};
-use slint::{ComponentHandle, PlatformError};
+use slint::{ComponentHandle, Model, PlatformError};
 
 /// Slint platform whose windows exist only in memory.
 struct HeadlessPlatform;
@@ -268,6 +271,390 @@ fn the_dialog_can_switch_the_taskbar_label_back_on_after_the_tray_hid_it() {
     h.dispatch_sent();
     assert!(h.state.config.taskbar.enabled);
     assert!(h.dialog.window().get_taskbar_enabled());
+    assert!(!h.dialog.window().get_dirty());
+}
+
+/// Return the parts of the label editor whose key starts with `prefix`, from top to bottom and
+/// from left to right.
+fn editor_parts(h: &Harness, prefix: &str) -> Vec<EditorPart> {
+    let parts = h.dialog.window().get_label_parts();
+    let mut parts: Vec<EditorPart> = parts
+        .iter()
+        .filter(|part| part.key.starts_with(prefix))
+        .collect();
+    parts.sort_by(|a, b| (a.y, a.x).partial_cmp(&(b.y, b.x)).unwrap());
+    parts
+}
+
+/// Return the part with this key.
+fn part(h: &Harness, key: &str) -> EditorPart {
+    let part = editor_parts(h, key)
+        .into_iter()
+        .find(|part| part.key == key);
+    part.unwrap_or_else(|| panic!("{key} is not shown"))
+}
+
+/// Return the point where the user holds a part: its handle.
+fn handle(h: &Harness, key: &str) -> (f32, f32) {
+    let part = part(h, key);
+    (part.x + 9.0, part.y + part.height / 2.0)
+}
+
+/// Return a point near the start of a part, for a drop before it.
+fn before(h: &Harness, key: &str) -> (f32, f32) {
+    let part = part(h, key);
+    (part.x + 2.0, part.y + 2.0)
+}
+
+/// Return a point near the end of a part, for a drop after it.
+fn after(h: &Harness, key: &str) -> (f32, f32) {
+    let part = part(h, key);
+    (part.x + part.width - 2.0, part.y + part.height - 2.0)
+}
+
+/// Return a point in the Hidden lane that has no part.
+fn hidden_lane(h: &Harness) -> (f32, f32) {
+    (40.0, h.dialog.window().get_label_view().height - 4.0)
+}
+
+/// Press at `from` and move to `to` in steps.
+fn hold(h: &Harness, from: (f32, f32), to: (f32, f32)) {
+    let window = h.dialog.window();
+    window.invoke_label_pointer_pressed(from.0, from.1);
+    for step in 1..=4 {
+        let along = |a: f32, b: f32| a + (b - a) * step as f32 / 4.0;
+        window.invoke_label_pointer_moved(along(from.0, to.0), along(from.1, to.1));
+    }
+}
+
+/// Drag the part with this key to a point.
+fn drag(h: &Harness, key: &str, to: (f32, f32)) {
+    hold(h, handle(h, key), to);
+    h.dialog.window().invoke_label_pointer_released(to.0, to.1);
+}
+
+/// Return the text of one provider in the preview.
+fn label_text(h: &Harness, provider: &str) -> String {
+    let values = editor_parts(h, &format!("label/{provider}/"));
+    let texts: Vec<&str> = values.iter().map(|part| part.text.as_str()).collect();
+    texts.join(" ")
+}
+
+/// Return the names of the providers in the lanes, from top to bottom.
+fn lane_names(h: &Harness) -> Vec<String> {
+    let lanes = editor_parts(h, "lane/").into_iter();
+    lanes
+        .filter(|part| part.look == EditorLook::Lane)
+        .map(|part| part.name.into())
+        .collect()
+}
+
+/// Return the keys of the parts for which `is_wanted` is true.
+fn keys_with(h: &Harness, is_wanted: impl Fn(&EditorPart) -> bool) -> Vec<String> {
+    let parts = editor_parts(h, "").into_iter().filter(is_wanted);
+    parts.map(|part| part.key.into()).collect()
+}
+
+/// Return an open dialog that tracks all providers, on the Taskbar tab.
+fn open_taskbar_tab() -> Harness {
+    let mut h = Harness::open_default();
+    h.state.config.codex.enabled = true;
+    h.state.config.gemini.enabled = true;
+    h.dialog.close();
+    h.dialog.open(&h.state, Some(3), None);
+    for provider in ProviderId::ALL {
+        h.dispatch(Msg::Fetched(reading(provider)));
+    }
+    h.sent();
+    h
+}
+
+/// A reading from now with 94% left for 4 hours, and 64% left for 3 days.
+fn reading(provider: ProviderId) -> Reading {
+    let window = |used, hours| {
+        // Some seconds more, so that the text stays the same while the test runs.
+        let resets_at = Utc::now() + Duration::hours(hours) + Duration::seconds(40);
+        Some(UsageWindow {
+            utilization_pct: used,
+            resets_at: Some(ResetsAt(resets_at)),
+        })
+    };
+    Reading {
+        provider,
+        observed_at: ObservedAt(Utc::now()),
+        five_hour: window(6.0, 4),
+        seven_day: window(36.0, 72),
+        error: None,
+        status_code: None,
+        retry_after_seconds: None,
+    }
+}
+
+#[test]
+fn the_taskbar_layout_goes_from_the_editor_to_the_label() {
+    let mut h = open_taskbar_tab();
+    assert_eq!(lane_names(&h), ["Claude", "Codex", "Gemini"]);
+    assert!(!h.dialog.window().get_dirty());
+
+    // One move in the preview, and one in the lanes.
+    drag(&h, "label/claude", after(&h, "label/gemini"));
+    assert_eq!(lane_names(&h), ["Codex", "Gemini", "Claude"]);
+    assert!(h.dialog.window().get_dirty(), "a move can be applied");
+    drag(&h, "lane/gemini", before(&h, "lane/codex"));
+    assert_eq!(lane_names(&h), ["Gemini", "Codex", "Claude"]);
+
+    // The values of one provider change, and those of the others stay.
+    let first = before(&h, "lane/claude/five_hour_left");
+    drag(&h, "hidden/claude/week_left", first);
+    drag(&h, "lane/claude/five_hour_left", hidden_lane(&h));
+    drag(&h, "hidden/codex/week_reset", after(&h, "label/codex"));
+    drag(&h, "label/codex/five_hour_left", hidden_lane(&h));
+
+    h.dialog.window().invoke_apply_clicked();
+    assert!(!h.dialog.window().get_dirty());
+    h.dispatch_sent();
+
+    let taskbar = &h.state.config.taskbar;
+    use TaskbarItem::{FiveHourLeft, FiveHourReset, WeekLeft, WeekReset};
+    assert_eq!(taskbar.items(ProviderId::Claude), [WeekLeft, FiveHourReset]);
+    assert_eq!(taskbar.items(ProviderId::Codex), [FiveHourReset, WeekReset]);
+    assert_eq!(
+        taskbar.items(ProviderId::Gemini),
+        [FiveHourLeft, FiveHourReset]
+    );
+    let label = h.state.taskbar_label_view(Utc::now(), (12, 0));
+    let providers: Vec<ProviderId> = label.segments.iter().map(|row| row.provider).collect();
+    use ProviderId::{Claude, Codex, Gemini};
+    assert_eq!(providers, [Gemini, Codex, Claude]);
+    for segment in &label.segments {
+        let in_editor = label_text(&h, segment.provider.key());
+        let in_label = segment.text.replace(" · ", " ");
+        assert_eq!(in_editor, in_label, "the preview shows the real values");
+    }
+}
+
+#[test]
+fn a_provider_can_be_hidden_and_shown_again() {
+    let h = open_taskbar_tab();
+    assert_eq!(part(&h, "lane/codex").text, "");
+    drag(&h, "lane/codex", hidden_lane(&h));
+    assert_eq!(label_text(&h, "codex"), "");
+    assert_eq!(editor_parts(&h, "hidden/codex/").len(), 4);
+    assert_eq!(lane_names(&h), ["Claude", "Codex", "Gemini"], "its place");
+    assert!(part(&h, "lane/codex").text.starts_with("Not in the label"));
+
+    drag(&h, "hidden/codex/week_left", after(&h, "lane/codex"));
+    assert_eq!(label_text(&h, "codex"), "week 64%");
+    assert_eq!(part(&h, "lane/codex").text, "");
+
+    for provider in ["claude", "codex", "gemini"] {
+        assert!(!h.dialog.window().get_label_view().is_label_empty);
+        drag(&h, &format!("label/{provider}"), hidden_lane(&h));
+    }
+    assert!(h.dialog.window().get_label_view().is_label_empty);
+}
+
+#[test]
+fn the_editor_shows_the_real_values_and_follows_new_ones() {
+    let mut h = Harness::open_default();
+    assert_eq!(label_text(&h, "claude"), "– –", "no reading yet");
+    assert_eq!(part(&h, "lane/claude/five_hour_left").text, "–");
+
+    h.dispatch(Msg::Fetched(reading(ProviderId::Claude)));
+    let left = part(&h, "lane/claude/five_hour_left");
+    assert_eq!((left.text.as_str(), left.name.as_str()), ("94%", "5h left"));
+    assert!(label_text(&h, "claude").starts_with("94% ("));
+
+    // The preview changes at once, before Apply, and a new reading keeps the edits.
+    drag(&h, "hidden/claude/week_left", after(&h, "lane/claude"));
+    drag(&h, "lane/claude/five_hour_reset", hidden_lane(&h));
+    assert_eq!(label_text(&h, "claude"), "94% week 64%");
+    h.dispatch(Msg::Fetched(reading(ProviderId::Claude)));
+    assert_eq!(label_text(&h, "claude"), "94% week 64%");
+    assert!(h.dialog.window().get_dirty());
+}
+
+#[test]
+fn a_drag_shows_a_line_and_a_new_reading_does_not_stop_it() {
+    let mut h = open_taskbar_tab();
+    let to = after(&h, "lane/gemini");
+    hold(&h, handle(&h, "lane/claude"), to);
+    let view = h.dialog.window().get_label_view();
+    assert!(view.mark_width > view.mark_height, "a line below the lane");
+    assert!(view.mark_height > 0.0);
+    assert_eq!(view.cursor, EditorCursor::Holding);
+    assert!(h.dialog.window().get_label_held().row_count() > 1);
+    let held = h.dialog.window().get_label_held().row_data(0).unwrap();
+    let is_line_visible = held.width < view.mark_width - 40.0;
+    assert!(is_line_visible, "the held lane does not cover the line");
+    let names = ["Claude", "Codex", "Gemini"];
+    assert_eq!(lane_names(&h), names, "nothing moves during a drag");
+    assert!(part(&h, "lane/claude").is_held);
+    assert!(!h.dialog.window().get_dirty(), "not dropped yet");
+
+    h.dispatch(Msg::Fetched(reading(ProviderId::Claude)));
+    assert_eq!(h.dialog.window().get_label_view().mark_y, view.mark_y);
+    h.dialog.window().invoke_label_pointer_released(to.0, to.1);
+    assert_eq!(h.dialog.window().get_label_held().row_count(), 0);
+    assert_eq!(h.dialog.window().get_label_view().mark_width, 0.0);
+    assert!(h.dialog.window().get_dirty());
+    assert_eq!(lane_names(&h), ["Codex", "Gemini", "Claude"]);
+}
+
+#[test]
+fn a_held_value_shows_the_lanes_that_take_it() {
+    let h = open_taskbar_tab();
+    let other_lane = after(&h, "lane/codex");
+    hold(&h, handle(&h, "lane/claude/five_hour_left"), other_lane);
+    assert!(part(&h, "lane/codex").is_refusing);
+    assert!(part(&h, "lane/gemini").is_refusing);
+    assert!(!part(&h, "lane/claude").is_refusing);
+    assert!(!part(&h, "lane/claude").is_target);
+    assert_eq!(h.dialog.window().get_label_view().mark_width, 0.0);
+
+    let own_lane = after(&h, "lane/claude");
+    let window = h.dialog.window();
+    window.invoke_label_pointer_moved(own_lane.0, own_lane.1);
+    assert!(part(&h, "lane/claude").is_target);
+    let hidden = hidden_lane(&h);
+    window.invoke_label_pointer_moved(hidden.0, hidden.1);
+    assert!(window.get_label_view().is_hiding);
+    assert!(!part(&h, "lane/claude").is_target);
+
+    window.invoke_label_pointer_released(other_lane.0, other_lane.1);
+    assert!(!window.get_dirty(), "the other lane refused the value");
+}
+
+#[test]
+fn a_part_and_its_twin_are_marked_when_the_user_points_at_one() {
+    let h = open_taskbar_tab();
+    let at = handle(&h, "label/claude/five_hour_left");
+    h.dialog.window().invoke_label_pointer_moved(at.0, at.1);
+    let twins = ["label/claude/five_hour_left", "lane/claude/five_hour_left"];
+    assert_eq!(keys_with(&h, |part| part.is_pointed), twins);
+    let cursor = || h.dialog.window().get_label_view().cursor;
+    assert_eq!(cursor(), EditorCursor::CanHold);
+
+    h.dialog.window().invoke_label_pointer_moved(1.0, 1.0);
+    assert!(keys_with(&h, |part| part.is_pointed).is_empty());
+    assert_eq!(cursor(), EditorCursor::Normal);
+}
+
+#[test]
+fn a_cancelled_drag_and_a_click_change_nothing() {
+    let h = open_taskbar_tab();
+    let window = h.dialog.window();
+    let to = after(&h, "lane/gemini");
+    hold(&h, handle(&h, "lane/claude"), to);
+    window.invoke_label_pointer_cancelled();
+    window.invoke_label_pointer_released(to.0, to.1);
+
+    hold(&h, handle(&h, "lane/claude"), to);
+    assert!(window.invoke_label_key_used(EditorKey::Cancel), "Escape");
+    assert_eq!(window.get_label_held().row_count(), 0);
+    window.invoke_label_pointer_released(to.0, to.1);
+    assert!(!window.invoke_label_key_used(EditorKey::Cancel));
+
+    for key in ["lane/claude", "lane/claude/five_hour_left", "label/codex"] {
+        drag(&h, key, handle(&h, key));
+    }
+    hold(&h, (1.0, 1.0), to);
+    window.invoke_label_pointer_released(to.0, to.1);
+    drag(&h, "label/claude", (300.0, 5000.0));
+    assert_eq!(lane_names(&h), ["Claude", "Codex", "Gemini"]);
+    assert!(!window.get_dirty());
+}
+
+#[test]
+fn the_keyboard_moves_hides_and_shows_parts() {
+    let h = open_taskbar_tab();
+    let press = |key| h.dialog.window().invoke_label_key_used(key);
+    let selected = || keys_with(&h, |part| part.is_selected);
+    assert!(!press(EditorKey::Down), "nothing is selected");
+
+    assert!(press(EditorKey::Next));
+    assert_eq!(selected(), ["lane/claude"]);
+    assert!(press(EditorKey::Down));
+    assert_eq!(lane_names(&h), ["Codex", "Claude", "Gemini"]);
+    assert!(press(EditorKey::Up));
+    assert!(
+        press(EditorKey::Up),
+        "the first lane stays, without a scroll"
+    );
+    assert_eq!(lane_names(&h), ["Claude", "Codex", "Gemini"]);
+    assert!(!h.dialog.window().get_dirty());
+
+    assert!(press(EditorKey::Next));
+    assert!(press(EditorKey::Right));
+    assert!(label_text(&h, "claude").ends_with(" 94%"));
+    assert_eq!(selected(), ["lane/claude/five_hour_left"]);
+    assert!(press(EditorKey::Down));
+    assert_eq!(selected(), ["hidden/claude/five_hour_left"]);
+    assert!(press(EditorKey::Up));
+    assert_eq!(selected(), ["lane/claude/five_hour_left"]);
+
+    // Shift+Tab goes back, and then out of the editor.
+    assert!(press(EditorKey::Previous));
+    assert!(press(EditorKey::Previous));
+    assert_eq!(selected(), ["lane/claude"]);
+    assert!(!press(EditorKey::Previous));
+    assert!(selected().is_empty());
+
+    // A click selects the part in the lanes.
+    drag(&h, "label/codex", handle(&h, "label/codex"));
+    assert_eq!(selected(), ["lane/codex"]);
+}
+
+#[test]
+fn reset_brings_back_the_first_layout_but_keeps_the_switch() {
+    let mut h = open_taskbar_tab();
+    let window = h.dialog.window();
+    window.set_taskbar_enabled(false);
+    window.invoke_form_edited();
+    drag(&h, "lane/claude", after(&h, "lane/gemini"));
+    drag(&h, "lane/codex", hidden_lane(&h));
+    window.invoke_label_reset_clicked();
+    assert_eq!(lane_names(&h), ["Claude", "Codex", "Gemini"]);
+    assert!(label_text(&h, "codex").starts_with("94% ("));
+
+    window.invoke_apply_clicked();
+    h.dispatch_sent();
+    let expected = TaskbarConfig {
+        enabled: false,
+        ..TaskbarConfig::default()
+    };
+    assert_eq!(h.state.config.taskbar, expected);
+}
+
+#[test]
+fn a_provider_that_the_user_starts_to_track_is_in_the_editor_at_once() {
+    let h = Harness::open_default();
+    assert_eq!(lane_names(&h), ["Claude"]);
+    let window = h.dialog.window();
+    window.invoke_provider_selected(2);
+    window.set_provider_enabled(true);
+    window.invoke_form_edited();
+    assert_eq!(lane_names(&h), ["Claude", "Gemini"]);
+    drag(&h, "lane/gemini", before(&h, "lane/claude"));
+    assert_eq!(lane_names(&h), ["Gemini", "Claude"]);
+}
+
+#[test]
+fn cancel_and_moving_back_leave_no_taskbar_change() {
+    let h = open_taskbar_tab();
+    let swap = |h: &Harness| {
+        let chips = editor_parts(h, "lane/claude/");
+        drag(h, &chips[0].key, after(h, &chips[1].key));
+    };
+    swap(&h);
+    assert!(h.dialog.window().get_dirty());
+    swap(&h);
+    assert!(!h.dialog.window().get_dirty());
+
+    swap(&h);
+    h.dialog.window().invoke_cancel_clicked();
+    h.dialog.open(&h.state, None, None);
+    assert!(label_text(&h, "claude").starts_with("94% ("));
     assert!(!h.dialog.window().get_dirty());
 }
 

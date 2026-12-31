@@ -2,7 +2,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::models::{EffortLevel, ProviderId};
+use crate::models::{EffortLevel, ProviderId, TaskbarItem};
 use crate::notifications::parse_hhmm;
 
 /// Starter TOML seeded on first launch.
@@ -32,6 +32,13 @@ quiet_hours_end = "08:00"
 [taskbar]
 # Show the compact usage summary in the Windows taskbar.
 enabled = true
+# Order of the providers in the summary.
+providers = ["claude", "codex", "gemini"]
+# Values of each provider, in order: five_hour_left, five_hour_reset, week_left, week_reset.
+# A provider without values ([]) is not in the summary.
+claude_items = ["five_hour_left", "five_hour_reset"]
+codex_items = ["five_hour_left", "five_hour_reset"]
+gemini_items = ["five_hour_left", "five_hour_reset"]
 
 [claude]
 enabled = true
@@ -145,15 +152,109 @@ impl Default for AlertsConfig {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct TaskbarConfig {
-    #[serde(default = "default_true")]
     pub enabled: bool,
+    /// Every provider in the order of the label, the hidden ones too.
+    pub providers: Vec<ProviderId>,
+    /// The values that the label shows for each provider, in order. A provider without values
+    /// is not in the label.
+    pub claude_items: Vec<TaskbarItem>,
+    pub codex_items: Vec<TaskbarItem>,
+    pub gemini_items: Vec<TaskbarItem>,
 }
 
 impl Default for TaskbarConfig {
     fn default() -> Self {
-        Self { enabled: true }
+        let items = vec![TaskbarItem::FiveHourLeft, TaskbarItem::FiveHourReset];
+        Self {
+            enabled: true,
+            providers: ProviderId::ALL.to_vec(),
+            claude_items: items.clone(),
+            codex_items: items.clone(),
+            gemini_items: items,
+        }
     }
+}
+
+impl TaskbarConfig {
+    /// Return the values that the label shows for one provider, in order.
+    pub fn items(&self, provider: ProviderId) -> &[TaskbarItem] {
+        match provider {
+            ProviderId::Claude => &self.claude_items,
+            ProviderId::Codex => &self.codex_items,
+            ProviderId::Gemini => &self.gemini_items,
+        }
+    }
+
+    /// Return the values of one provider to change them.
+    fn items_mut(&mut self, provider: ProviderId) -> &mut Vec<TaskbarItem> {
+        match provider {
+            ProviderId::Claude => &mut self.claude_items,
+            ProviderId::Codex => &mut self.codex_items,
+            ProviderId::Gemini => &mut self.gemini_items,
+        }
+    }
+
+    /// Return the providers that show at least one value, in order.
+    pub fn visible_providers(&self) -> Vec<ProviderId> {
+        let shown = |provider: &ProviderId| !self.items(*provider).is_empty();
+        self.providers.iter().copied().filter(shown).collect()
+    }
+
+    /// Put a provider at `place` among the other ones.
+    ///
+    /// Only the providers in `listed` count for the place, because the user sees no others.
+    pub fn move_provider(&mut self, provider: ProviderId, place: usize, listed: &[ProviderId]) {
+        let Some(old_index) = self.providers.iter().position(|&other| other == provider) else {
+            return;
+        };
+        self.providers.remove(old_index);
+        let seen: Vec<usize> = (0..self.providers.len())
+            .filter(|&index| listed.contains(&self.providers[index]))
+            .collect();
+        let new_index = match (seen.get(place), seen.last()) {
+            (Some(&index), _) => index,
+            (None, Some(&last)) => last + 1,
+            (None, None) => old_index,
+        };
+        self.providers.insert(new_index, provider);
+    }
+
+    /// Remove all values of a provider, so that it is not in the label.
+    pub fn hide_provider(&mut self, provider: ProviderId) {
+        self.items_mut(provider).clear();
+    }
+
+    /// Put a value of one provider at `place` among its other values, or remove it with `None`.
+    pub fn move_item(&mut self, provider: ProviderId, item: TaskbarItem, place: Option<usize>) {
+        let items = self.items_mut(provider);
+        items.retain(|&other| other != item);
+        if let Some(place) = place {
+            items.insert(place.min(items.len()), item);
+        }
+    }
+
+    /// Name every provider once, and every value of a provider at most once.
+    fn sanitize(&mut self) {
+        keep_first_of_each(&mut self.providers);
+        for provider in ProviderId::ALL {
+            if !self.providers.contains(&provider) {
+                self.providers.push(provider);
+            }
+            keep_first_of_each(self.items_mut(provider));
+        }
+    }
+}
+
+/// Drop the entries that are already earlier in the list.
+fn keep_first_of_each<T: Copy + PartialEq>(entries: &mut Vec<T>) {
+    let mut seen = Vec::with_capacity(entries.len());
+    entries.retain(|&entry| {
+        let is_new = !seen.contains(&entry);
+        seen.push(entry);
+        is_new
+    });
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -273,7 +374,7 @@ impl Config {
         let polling = parse_section(table, "polling").unwrap_or_default();
         let thresholds = parse_section(table, "thresholds").unwrap_or_default();
         let alerts = parse_alerts_section(table);
-        let taskbar = parse_section(table, "taskbar").unwrap_or_default();
+        let taskbar = parse_taskbar_section(table);
         let claude = parse_provider_section(
             table,
             "claude",
@@ -316,6 +417,7 @@ impl Config {
             .retain(|&t| (1..=99).contains(&t));
         self.alerts.low_thresholds.sort_by(|a, b| b.cmp(a));
         self.alerts.low_thresholds.dedup();
+        self.taskbar.sanitize();
     }
 }
 
@@ -358,6 +460,39 @@ fn parse_alerts_section(root: &toml::map::Map<String, toml::Value>) -> AlertsCon
         alerts.quiet_hours_end = v;
     }
     alerts
+}
+
+/// Read each `[taskbar]` field on its own, so one invalid value keeps the other settings.
+fn parse_taskbar_section(root: &toml::map::Map<String, toml::Value>) -> TaskbarConfig {
+    let mut taskbar = TaskbarConfig::default();
+    let Some(section) = root.get("taskbar").and_then(|v| v.as_table()) else {
+        return taskbar;
+    };
+    if let Some(enabled) = section.get("enabled").and_then(|v| v.as_bool()) {
+        taskbar.enabled = enabled;
+    }
+    if let Some(providers) = parse_names(section.get("providers"), ProviderId::from_key) {
+        taskbar.providers = providers;
+    }
+    for provider in ProviderId::ALL {
+        let value = section.get(&format!("{}_items", provider.key()));
+        if let Some(items) = parse_names(value, TaskbarItem::from_key) {
+            *taskbar.items_mut(provider) = items;
+        }
+    }
+    taskbar
+}
+
+/// Read a list of names, leaving out the unknown ones.
+///
+/// An empty list is a choice. No list, or a list with only unknown names, gives `None`.
+fn parse_names<T>(value: Option<&toml::Value>, parse: fn(&str) -> Option<T>) -> Option<Vec<T>> {
+    let names = value?.as_array()?;
+    let known: Vec<T> = names
+        .iter()
+        .filter_map(|name| parse(name.as_str()?))
+        .collect();
+    (names.is_empty() || !known.is_empty()).then_some(known)
 }
 
 /// Keep the valid levels of a threshold list. An empty list is a choice (no alerts); a list

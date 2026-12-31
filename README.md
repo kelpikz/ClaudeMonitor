@@ -55,7 +55,7 @@ ClaudeMonitor is distributed as a portable 64-bit Windows executable for **Windo
    - **General** — startup, poll interval, amber/red thresholds, and log folder shortcut.
    - **Providers** — Claude, Codex, and Gemini enable switches, auto-refresh (token renewal, idle wake, cooldown, model, effort, Copy command, Run now), usage page links, and 30-day local token/cost totals.
    - **Alerts** — low-limit warning levels, window reset alerts, and quiet hours.
-   - **Taskbar** — toggle the taskbar label and inspect its placement status.
+   - **Taskbar** — toggle the taskbar label, inspect its placement status, and drag providers and values to change their order, to hide them, or to show them again.
    - **Usage** — 24-hour / 7-day allowance history chart.
    - **Projects** — 30-day per-project token and estimated cost breakdown.
 

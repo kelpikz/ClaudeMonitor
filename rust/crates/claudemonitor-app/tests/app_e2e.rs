@@ -747,6 +747,18 @@ fn taskbar_status_text_reports_turned_off_when_user_hides_label() {
     assert_eq!(taskbar_status_text(runtime.state()), "Hidden: turned off");
 }
 
+#[test]
+fn taskbar_status_text_says_when_no_provider_is_left_to_show() {
+    let clock = FakeClock::at(t0());
+    let mut config = Config::default();
+    config.taskbar.hide_provider(ProviderId::Claude);
+    let runtime = runtime_with(config, &clock);
+    assert_eq!(
+        taskbar_status_text(runtime.state()),
+        "Hidden: no provider to show"
+    );
+}
+
 // ---------------------------------------------------------------------------------------------
 // Scenario 6: opening the usage card fetches nothing
 // ---------------------------------------------------------------------------------------------
@@ -847,7 +859,7 @@ fn scenario_7_settings_cancel_discards_and_apply_saves_and_reschedules_keeping_r
         .expect("valid settings");
     assert!(commit.config_changed);
     assert!(!pending.is_dirty(), "Apply leaves nothing pending");
-    let applied = runtime.dispatch(Msg::SettingsApplied(commit.config.clone()));
+    let applied = runtime.dispatch(Msg::SettingsApplied(Box::new(commit.config.clone())));
     assert!(
         applied
             .iter()
@@ -896,7 +908,7 @@ fn scenario_7b_a_shorter_poll_interval_does_not_wait_for_the_old_deadline() {
     );
 
     config.polling.interval_seconds = 10;
-    runtime.dispatch(Msg::SettingsApplied(config));
+    runtime.dispatch(Msg::SettingsApplied(Box::new(config)));
     let deadline = runtime.last_deadlines()[&ProviderId::Claude];
     assert!(
         deadline <= clock.now() + Duration::seconds(10),

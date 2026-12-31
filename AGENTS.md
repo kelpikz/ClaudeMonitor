@@ -64,11 +64,14 @@ rust/
       live.rs             — LiveEffectExecutor wiring Win32 surfaces, Slint dialog, workers, writer, and timer
       settings_dialog.rs  — Slint SettingsWindow controller (6 tabs, live views, OK/Cancel/Apply)
       settings_bridge.rs  — PendingSettings validation buffer + Slint model binders
+      label_editor.rs     — label editor of the Taskbar tab: icons, texts, and what the pointer and the keys do
+      label_layout.rs     — pure geometry of the label editor: places of the parts, hit test, drop place, and arrow-key steps
       app_icon.rs         — decodes rust/assets/app_icon.png into a Slint Image for SettingsWindow
       win_resource.rs     — pure Windows `.rc` script generator (icon + VS_VERSION_INFO), shared by build.rs & tests
       build.rs            — compiles ui/settings.slint (Fluent style), embeds claudemonitor.manifest, icon, and VERSIONINFO
       claudemonitor.manifest — Windows 8/10/11 supportedOS + PerMonitorV2 DPI manifest
       ui/settings.slint   — 6-tab Fluent Settings window (General, Providers, Alerts, Taskbar, Usage, Projects)
+      ui/label_editor.slint — draws the label editor (preview, one lane per provider, Hidden lane) and reports the pointer and the keys
       inbox.rs / timer.rs / workers.rs / writer.rs / surfaces.rs / logging.rs / poll_cmd.rs
 ```
 
@@ -152,6 +155,7 @@ Claude, Codex, and Gemini flow through the same `ReadingSource` trait, `PollSche
 - **One mutex per provider**: `ProviderRegistry` and `LiveEffectExecutor` share one `Arc<CliRunner>` so usage probes and automatic/manual CLI nudges never run concurrently for the same provider (concurrent Codex runs can race refresh-token rotation and sign the user out).
 - **Process-tree cleanup**: Every CLI child is spawned with `CREATE_NO_WINDOW | CREATE_SUSPENDED`, assigned to a Windows Job Object before resuming, and falls back to `taskkill /T /F` so `.cmd` shims cannot leave orphan grandchildren holding pipes.
 - **Single-instance mutex**: `ClaudeMonitor.SingleInstance` matches the retired v0.1 Python app so two versions never run side-by-side.
+- **Taskbar layout** (`TaskbarConfig`): `providers` holds every provider in order. `claude_items`, `codex_items`, and `gemini_items` hold only the values that each provider shows. A provider without values is not in the label, but it keeps its place. The layout changes the label only, not the tray or the card. The label editor has one `TouchArea`, and Rust finds the part and the drop place (`label_layout.rs`), because new readings make the parts again and that must not stop a drag.
 - **Codex and Gemini are off by default** (`enabled = false` in `DEFAULT_TOML`), so users without them keep a green icon until they enable them in **Settings…** → **Providers**.
 
 ### A lean nudge

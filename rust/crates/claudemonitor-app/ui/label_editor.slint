@@ -1,0 +1,374 @@
+import { Palette } from "std-widgets.slint";
+
+// How a part looks.
+export enum EditorLook {
+    // A provider and one of its values in the preview
+    cell,
+    value,
+    // A provider and one of its values in the lanes
+    lane,
+    chip,
+    // A value in the Hidden lane
+    hidden-chip,
+}
+
+export enum EditorCursor { normal, can-hold, holding }
+
+export enum EditorKey { left, right, up, down, next, previous, cancel }
+
+// One part of the editor. The Rust code decides its place. All sizes are logical pixels.
+export struct EditorPart {
+    key: string,
+    look: EditorLook,
+    x: float,
+    y: float,
+    width: float,
+    height: float,
+    name: string,
+    text: string,
+    icon: image,
+    // The icon has the color of the text, not a color of its own.
+    icon-follows-text: bool,
+    // The user holds this part now.
+    is-held: bool,
+    // The lane does not take the held part.
+    is-refusing: bool,
+    // The lane gets the held part.
+    is-target: bool,
+    // The pointer is on this part, here or in the other area.
+    is-pointed: bool,
+    // The arrow keys move this part.
+    is-selected: bool,
+}
+
+// Everything in the editor that is not a part.
+export struct EditorView {
+    font-size: float,
+    has-value-handles: bool,
+    label-y: float,
+    label-height: float,
+    lanes-y: float,
+    hidden-y: float,
+    height: float,
+    // The label shows no provider.
+    is-label-empty: bool,
+    is-hidden-empty: bool,
+    // The held part goes to the Hidden lane.
+    is-hiding: bool,
+    cursor: EditorCursor,
+    // The corner of the held part
+    held-x: float,
+    held-y: float,
+    // The line that shows the new place. It has no width when there is none.
+    mark-x: float,
+    mark-y: float,
+    mark-width: float,
+    mark-height: float,
+}
+
+// Six dots. They tell that the user can drag this part.
+component Handle inherits Rectangle {
+    width: 8px;
+    height: 12px;
+
+    for index in 6 : Rectangle {
+        x: mod(index, 2) * 4px + 1px;
+        y: floor(index / 2) * 4px + 1px;
+        width: 2px;
+        height: 2px;
+        border-radius: 1px;
+        background: Palette.foreground.with-alpha(0.4);
+    }
+}
+
+component PartView inherits Rectangle {
+    in property <EditorPart> part;
+    in property <EditorView> view;
+    in property <bool> has-pointer;
+    in property <bool> has-focus;
+
+    property <EditorLook> look: root.part.look;
+    property <bool> is-dark: Palette.color-scheme == ColorScheme.dark;
+    property <bool> is-pointed: root.has-pointer && root.part.is-pointed;
+    property <bool> is-selected: root.has-focus && root.part.is-selected;
+    property <bool> is-chip: root.look == EditorLook.chip || root.look == EditorLook.hidden-chip;
+
+    border-radius: root.look == EditorLook.lane ? 8px : 6px;
+    border-width: root.is-selected ? 2px
+        : root.look == EditorLook.lane || root.look == EditorLook.value
+            ? (root.is-pointed || root.part.is-target ? 1px : 0px)
+        : 1px;
+    border-color: root.is-pointed || root.is-selected || root.part.is-target
+        ? Palette.accent-background : Palette.foreground.with-alpha(0.14);
+    background: root.part.is-target ? Palette.accent-background.with-alpha(0.12)
+        : root.is-chip ? (root.is-dark ? #1c1c1c : #ffffff)
+        : Palette.foreground.with-alpha(root.look == EditorLook.value ? 0.14 : 0.06);
+    opacity: root.part.is-held ? 0.35 : root.part.is-refusing ? 0.45 : 1;
+
+    // A provider in the preview
+    if root.look == EditorLook.cell : Handle {
+        x: 7px;
+    }
+    if root.look == EditorLook.cell : Image {
+        x: 22px;
+        width: 24px;
+        height: 24px;
+        source: root.part.icon;
+        colorize: root.part.icon-follows-text ? Palette.foreground : transparent;
+    }
+
+    // A value in the preview
+    if root.look == EditorLook.value && root.view.has-value-handles : Handle {
+        x: 5px;
+    }
+    if root.look == EditorLook.value : Text {
+        x: root.view.has-value-handles ? 17px : 7px;
+        height: parent.height;
+        vertical-alignment: center;
+        text: root.part.text;
+        color: Palette.foreground;
+        font-family: "Segoe UI";
+        font-size: root.view.font-size * 1px;
+    }
+
+    // A lane and its name
+    if root.look == EditorLook.lane : Handle {
+        x: 8px;
+    }
+    if root.look == EditorLook.lane : Image {
+        x: 24px;
+        width: 16px;
+        height: 16px;
+        source: root.part.icon;
+        colorize: root.part.icon-follows-text ? Palette.foreground : transparent;
+    }
+    if root.look == EditorLook.lane : Text {
+        x: 47px;
+        height: parent.height;
+        vertical-alignment: center;
+        text: root.part.name;
+        color: Palette.foreground;
+        font-size: 12px;
+    }
+    // The text of a lane without values
+    if root.look == EditorLook.lane && root.part.text != "" : Text {
+        x: 102px;
+        width: parent.width - self.x - 8px;
+        height: parent.height;
+        vertical-alignment: center;
+        text: root.part.text;
+        color: Palette.foreground.with-alpha(0.6);
+        font-size: 12px;
+        overflow: elide;
+    }
+
+    // A value in a lane
+    if root.is-chip : HorizontalLayout {
+        padding-left: 6px;
+        spacing: 6px;
+        alignment: start;
+
+        VerticalLayout {
+            alignment: center;
+            Handle { }
+        }
+        if root.look == EditorLook.hidden-chip : VerticalLayout {
+            alignment: center;
+            Image {
+                width: 15px;
+                height: 15px;
+                source: root.part.icon;
+                colorize: root.part.icon-follows-text ? Palette.foreground : transparent;
+            }
+        }
+        Text {
+            vertical-alignment: center;
+            text: root.part.name;
+            color: Palette.foreground;
+            font-family: "Segoe UI";
+            font-size: 12px;
+        }
+        if root.look == EditorLook.chip : Text {
+            vertical-alignment: center;
+            text: root.part.text;
+            color: Palette.foreground.with-alpha(0.6);
+            font-family: "Segoe UI";
+            font-size: 12px;
+        }
+    }
+}
+
+component Caption inherits Text {
+    x: 0px;
+    height: 24px;
+    vertical-alignment: top;
+    color: Palette.foreground.with-alpha(0.65);
+    font-size: 12px;
+}
+
+// The editor of the taskbar label: a preview of the label, one lane for each provider, and the
+// Hidden lane. It only draws the parts and reports the pointer and the keys. The Rust code does
+// the rest.
+export component LabelEditor inherits Rectangle {
+    in property <[EditorPart]> parts;
+    // What the user holds, measured from its own corner
+    in property <[EditorPart]> held;
+    in property <EditorView> view;
+
+    callback pressed(float, float);
+    callback moved(float, float);
+    callback released(float, float);
+    callback cancelled();
+    // Returns false when the editor does not use the key.
+    callback key-used(EditorKey) -> bool;
+
+    property <bool> is-dark: Palette.color-scheme == ColorScheme.dark;
+    property <bool> is-dragging: root.held.length > 0;
+
+    height: root.view.height * 1px;
+
+    Caption {
+        y: root.view.label-y * 1px - self.height;
+        text: "Preview · drag the icons and numbers to move them";
+    }
+
+    // The taskbar
+    Rectangle {
+        y: root.view.label-y * 1px;
+        height: root.view.label-height * 1px;
+        border-radius: 8px;
+        border-width: 1px;
+        border-color: Palette.foreground.with-alpha(0.08);
+        background: root.is-dark ? #101010 : #e6e6e6;
+
+        if root.view.is-label-empty : Text {
+            text: "The label shows nothing now";
+            color: Palette.foreground.with-alpha(0.6);
+            font-size: 12px;
+        }
+    }
+
+    Caption {
+        y: root.view.lanes-y * 1px - self.height;
+        text: "Layout · or drag the items here";
+    }
+
+    Rectangle {
+        y: root.view.hidden-y * 1px;
+        height: (root.view.height - root.view.hidden-y) * 1px;
+        border-radius: 8px;
+        border-width: 1px;
+        border-color: root.view.is-hiding ? Palette.accent-background : Palette.foreground.with-alpha(0.2);
+        background: root.view.is-hiding ? Palette.accent-background.with-alpha(0.12) : transparent;
+
+        Text {
+            x: 12px;
+            height: parent.height;
+            vertical-alignment: center;
+            text: "Hidden";
+            color: Palette.foreground.with-alpha(0.65);
+            font-size: 12px;
+        }
+        if root.view.is-hidden-empty : Text {
+            x: 102px;
+            height: parent.height;
+            vertical-alignment: center;
+            text: "Drop an item here to hide it.";
+            color: Palette.foreground.with-alpha(0.6);
+            font-size: 12px;
+        }
+    }
+
+    for part in root.parts : PartView {
+        x: part.x * 1px;
+        y: part.y * 1px;
+        width: part.width * 1px;
+        height: part.height * 1px;
+        part: part;
+        view: root.view;
+        has-pointer: touch.has-hover;
+        has-focus: keys.has-focus;
+        accessible-role: list-item;
+        accessible-label: part.name + " " + part.text;
+    }
+
+    if root.view.mark-width > 0 : Rectangle {
+        x: root.view.mark-x * 1px;
+        y: root.view.mark-y * 1px;
+        width: root.view.mark-width * 1px;
+        height: root.view.mark-height * 1px;
+        border-radius: 1px;
+        background: Palette.accent-background;
+    }
+
+    if root.is-dragging : Rectangle {
+        x: root.view.held-x * 1px;
+        y: root.view.held-y * 1px;
+        width: root.held[0].width * 1px;
+        height: root.held[0].height * 1px;
+        border-radius: 6px;
+        background: Palette.background.mix(Palette.foreground, 0.85);
+        drop-shadow-blur: 12px;
+        drop-shadow-offset-y: 3px;
+        drop-shadow-color: #00000080;
+
+        for part in root.held : PartView {
+            x: part.x * 1px;
+            y: part.y * 1px;
+            width: part.width * 1px;
+            height: part.height * 1px;
+            part: part;
+            view: root.view;
+        }
+    }
+
+    keys := FocusScope {
+        focus-gained(reason) => {
+            if (reason == FocusReason.tab-navigation) {
+                root.key-used(EditorKey.next);
+            }
+        }
+        key-pressed(event) => {
+            if (event.text == Key.LeftArrow) {
+                return root.key-used(EditorKey.left) ? accept : reject;
+            } else if (event.text == Key.RightArrow) {
+                return root.key-used(EditorKey.right) ? accept : reject;
+            } else if (event.text == Key.UpArrow) {
+                return root.key-used(EditorKey.up) ? accept : reject;
+            } else if (event.text == Key.DownArrow) {
+                return root.key-used(EditorKey.down) ? accept : reject;
+            } else if (event.text == Key.Backtab) {
+                return root.key-used(EditorKey.previous) ? accept : reject;
+            } else if (event.text == Key.Tab) {
+                return root.key-used(EditorKey.next) ? accept : reject;
+            } else if (event.text == Key.Escape) {
+                return root.key-used(EditorKey.cancel) ? accept : reject;
+            }
+            return reject;
+        }
+
+        // One area for the whole editor. A new reading can make the parts again during a drag,
+        // and this area keeps the pointer.
+        touch := TouchArea {
+            mouse-cursor: root.view.cursor == EditorCursor.holding ? MouseCursor.grabbing
+                : root.view.cursor == EditorCursor.can-hold ? MouseCursor.grab
+                : MouseCursor.default;
+            pointer-event(event) => {
+                let x = self.mouse-x / 1px;
+                let y = self.mouse-y / 1px;
+                if (event.kind == PointerEventKind.move) {
+                    root.moved(x, y);
+                } else if (event.kind == PointerEventKind.cancel) {
+                    root.cancelled();
+                } else if (event.button == PointerEventButton.left) {
+                    if (event.kind == PointerEventKind.down) {
+                        keys.focus();
+                        root.pressed(x, y);
+                    } else {
+                        root.released(x, y);
+                    }
+                }
+            }
+        }
+    }
+}

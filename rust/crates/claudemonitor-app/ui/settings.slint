@@ -13,6 +13,9 @@ import {
     TextEdit,
     VerticalBox,
 } from "std-widgets.slint";
+import { EditorCursor, EditorKey, EditorLook, EditorPart, EditorView, LabelEditor } from "label_editor.slint";
+
+export { EditorCursor, EditorKey, EditorLook, EditorPart, EditorView }
 
 export struct UsageSummaryItem {
     provider: string,
@@ -85,6 +88,11 @@ export component SettingsWindow inherits Window {
     // Tab 3: Taskbar
     in-out property <bool> taskbar-enabled: true;
     in property <string> taskbar-status-text: "Shown";
+    // Label editor. All sizes are logical pixels.
+    in property <[EditorPart]> label-parts;
+    in property <[EditorPart]> label-held;
+    in-out property <EditorView> label-view;
+    out property <float> label-editor-width;
 
     // Tab 4: Usage (live filters, NOT buffered by Apply/Cancel)
     in-out property <int> usage-window-index: 1; // 0 = 5-hour, 1 = 7-day
@@ -112,6 +120,14 @@ export component SettingsWindow inherits Window {
     callback copy-command();
     callback run-now();
     callback refresh-local-usage();
+
+    callback label-pointer-pressed(float, float); // x, y
+    callback label-pointer-moved(float, float);
+    callback label-pointer-released(float, float);
+    callback label-pointer-cancelled();
+    callback label-key-used(EditorKey) -> bool;
+    callback label-editor-resized();
+    callback label-reset-clicked();
 
     callback usage-filter-changed(int, int);
     callback refresh-usage-history();
@@ -543,15 +559,14 @@ export component SettingsWindow inherits Window {
             // -----------------------------------------------------------------
             Tab {
                 title: "Taskbar";
-                VerticalBox {
-                    padding: 12px;
-                    spacing: 12px;
-                    alignment: start;
+                ScrollView {
+                    VerticalBox {
+                        padding: 12px;
+                        spacing: 12px;
+                        alignment: start;
 
-                    GroupBox {
-                        title: "Taskbar Usage Label";
-                        VerticalBox {
-                            spacing: 10px;
+                        HorizontalLayout {
+                            spacing: 16px;
 
                             CheckBox {
                                 text: "Show usage in the taskbar";
@@ -559,18 +574,35 @@ export component SettingsWindow inherits Window {
                                 toggled => { root.form-edited(); }
                             }
 
-                            HorizontalBox {
-                                spacing: 8px;
-                                alignment: start;
-                                Text {
-                                    text: "Status:";
-                                    font-weight: 600;
-                                }
-                                Text {
-                                    text: root.taskbar-status-text;
-                                    color: root.muted-text;
-                                    wrap: word-wrap;
-                                }
+                            Text {
+                                horizontal-stretch: 1;
+                                text: "Status: " + root.taskbar-status-text;
+                                color: root.muted-text;
+                                vertical-alignment: center;
+                                overflow: elide;
+                            }
+                        }
+
+                        LabelEditor {
+                            parts: root.label-parts;
+                            held: root.label-held;
+                            view: root.label-view;
+                            pressed(x, y) => { root.label-pointer-pressed(x, y); }
+                            moved(x, y) => { root.label-pointer-moved(x, y); }
+                            released(x, y) => { root.label-pointer-released(x, y); }
+                            cancelled => { root.label-pointer-cancelled(); }
+                            key-used(key) => { root.label-key-used(key) }
+                            changed width => {
+                                root.label-editor-width = self.width / 1px;
+                                root.label-editor-resized();
+                            }
+                        }
+
+                        HorizontalLayout {
+                            alignment: end;
+                            Button {
+                                text: "Reset";
+                                clicked => { root.label-reset-clicked(); }
                             }
                         }
                     }

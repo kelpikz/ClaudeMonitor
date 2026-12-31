@@ -75,7 +75,7 @@ pub enum WriteJob {
         observation: AllowanceObservation,
         reload: Option<AllowanceReload>,
     },
-    SaveConfig(Config),
+    SaveConfig(Box<Config>),
 }
 
 /// Everything a [`WriteJob`] is written to.

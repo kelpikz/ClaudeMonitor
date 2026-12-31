@@ -58,7 +58,7 @@ pub enum Msg {
     OpenSettings {
         initial_tab: Option<usize>,
     },
-    SettingsApplied(Config),
+    SettingsApplied(Box<Config>),
     ToggleTaskbar,
     SurfaceFailed {
         surface: SurfaceId,
@@ -87,7 +87,7 @@ pub enum Effect {
         effort: EffortLevel,
     },
     SaveHistory(AllowanceObservation),
-    SaveConfig(Config),
+    SaveConfig(Box<Config>),
     CopyToClipboard(String),
     RenderTray(TrayView),
     RenderTaskbar(TaskbarLabelView),
@@ -205,13 +205,22 @@ impl AppState {
             .collect()
     }
 
+    /// Return the tracked providers that the taskbar label shows, in the user's order.
+    ///
+    /// A provider without values is not in the label.
+    pub fn taskbar_providers(&self) -> Vec<ProviderId> {
+        let mut providers = self.config.taskbar.visible_providers();
+        providers.retain(|&provider| self.config.provider(provider).enabled);
+        providers
+    }
+
     /// Build the current [`TrayView`].
     pub fn tray_view(&self, now: DateTime<Utc>, local_hm: (u8, u8)) -> TrayView {
         let views = self.enabled_views(now, local_hm);
         build_tray_view(&views, &self.surface_failures)
     }
 
-    /// Build the current [`TaskbarLabelView`] (empty when taskbar disabled or no provider enabled).
+    /// Build the current [`TaskbarLabelView`] (empty when taskbar disabled or no provider shown).
     pub fn taskbar_label_view(&self, now: DateTime<Utc>, local_hm: (u8, u8)) -> TaskbarLabelView {
         if !self.config.taskbar.enabled {
             return TaskbarLabelView {
@@ -219,7 +228,11 @@ impl AppState {
                 tooltip: NO_PROVIDER_TOOLTIP.to_string(),
             };
         }
-        let views = self.enabled_views(now, local_hm);
+        let views: Vec<ProviderView> = self
+            .taskbar_providers()
+            .into_iter()
+            .map(|provider| self.provider_view(provider, now, local_hm))
+            .collect();
         build_taskbar_label_view(&views)
     }
 
@@ -438,7 +451,7 @@ pub fn reduce(
                 }
             }
             state.surface_failures.remove(&SurfaceId::TaskbarLabel);
-            state.config = new_config.clone();
+            state.config = Config::clone(&new_config);
             effects.push(Effect::SaveConfig(new_config));
 
             for provider in newly_enabled {
@@ -451,7 +464,7 @@ pub fn reduce(
         Msg::ToggleTaskbar => {
             state.config.taskbar.enabled = !state.config.taskbar.enabled;
             state.surface_failures.remove(&SurfaceId::TaskbarLabel);
-            effects.push(Effect::SaveConfig(state.config.clone()));
+            effects.push(Effect::SaveConfig(Box::new(state.config.clone())));
             effects.push(Effect::RenderTaskbar(
                 state.taskbar_label_view(now, local_hm),
             ));

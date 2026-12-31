@@ -12,7 +12,8 @@ use std::time::{Duration, Instant};
 use chrono::{DateTime, Duration as ChronoDuration, TimeZone, Utc};
 use claudemonitor_core::config::Config;
 use claudemonitor_core::models::{
-    AllowanceObservation, EffortLevel, FetchError, ParsedLog, ProviderId, UsageRecord, UsageWindow,
+    AllowanceObservation, EffortLevel, FetchError, ParsedLog, ProviderId, TaskbarItem, UsageRecord,
+    UsageWindow,
 };
 use claudemonitor_core::session_logs::parse_claude_log;
 use claudemonitor_core::time::ObservedAt;
@@ -564,6 +565,20 @@ fn a_locked_file_is_never_overwritten() {
         .map(|entry| entry.unwrap().path())
         .collect();
     assert_eq!(names, [path]);
+}
+
+#[test]
+fn the_taskbar_layout_is_saved_and_loaded() {
+    let tmp = tempdir().unwrap();
+    let store = ConfigStore::new(tmp.path().join("config.toml"));
+    let mut config = store.load_or_seed();
+    let taskbar = &mut config.taskbar;
+    taskbar.move_provider(ProviderId::Codex, 0, &ProviderId::ALL);
+    taskbar.hide_provider(ProviderId::Claude);
+    taskbar.move_item(ProviderId::Gemini, TaskbarItem::WeekLeft, Some(0));
+    taskbar.move_item(ProviderId::Codex, TaskbarItem::FiveHourLeft, None);
+    store.save(&config).unwrap();
+    assert_eq!(store.load_or_seed(), config);
 }
 
 // ---------------------------------------------------------------- L1 / L2 / L7: usage parsers

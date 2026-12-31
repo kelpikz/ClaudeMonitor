@@ -24,9 +24,10 @@ use windows::Win32::Graphics::Direct2D::{
 };
 use windows::Win32::Graphics::DirectWrite::{
     DWRITE_FACTORY_TYPE_SHARED, DWRITE_FONT_STRETCH_NORMAL, DWRITE_FONT_STYLE,
-    DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_WEIGHT, DWRITE_PARAGRAPH_ALIGNMENT,
-    DWRITE_TEXT_ALIGNMENT, DWRITE_TEXT_METRICS, DWRITE_WORD_WRAPPING_NO_WRAP, DWriteCreateFactory,
-    IDWriteFactory, IDWriteTextFormat, IDWriteTextLayout,
+    DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_WEIGHT, DWRITE_FONT_WEIGHT_NORMAL,
+    DWRITE_PARAGRAPH_ALIGNMENT, DWRITE_PARAGRAPH_ALIGNMENT_NEAR, DWRITE_TEXT_ALIGNMENT,
+    DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_TEXT_METRICS, DWRITE_WORD_WRAPPING_NO_WRAP,
+    DWriteCreateFactory, IDWriteFactory, IDWriteTextFormat, IDWriteTextLayout,
 };
 use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM;
 use windows::Win32::Graphics::Gdi::{
@@ -572,6 +573,18 @@ impl D2dRenderer {
         unsafe { layout.GetMetrics(&mut metrics) }
             .map_err(|err| WinError::api("IDWriteTextLayout::GetMetrics", err))?;
         Ok((metrics.widthIncludingTrailingWhitespace, metrics.height))
+    }
+
+    /// Return the width of `text` in the normal Windows font at this size.
+    pub fn ui_text_width(&self, text: &str, size_px: f32) -> Result<f32, WinError> {
+        let format = self.ui_text_format(
+            size_px,
+            DWRITE_FONT_WEIGHT_NORMAL,
+            DWRITE_TEXT_ALIGNMENT_LEADING,
+            DWRITE_PARAGRAPH_ALIGNMENT_NEAR,
+        )?;
+        let (width, _) = self.measure_text(text, &format, 4096.0, 4096.0)?;
+        Ok(width)
     }
 
     /// Draw a single string inside `rect` using `format` and `brush`.
