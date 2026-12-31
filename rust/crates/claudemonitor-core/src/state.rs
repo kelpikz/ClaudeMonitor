@@ -239,7 +239,7 @@ impl AppState {
     /// Build the current [`UsageCardView`].
     pub fn usage_card_view(&self, now: DateTime<Utc>, local_hm: (u8, u8)) -> UsageCardView {
         let views = self.enabled_views(now, local_hm);
-        build_usage_card_view(views, now)
+        build_usage_card_view(views, self.config.card.design, now)
     }
 }
 

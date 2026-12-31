@@ -6,9 +6,9 @@ use chrono::{DateTime, Duration, Utc};
 
 use crate::config::{Config, ThresholdsConfig};
 use crate::models::{
-    AllowanceKind, FetchError, Forecast, IconColor, LabelSegment, ProviderId, ProviderView,
-    Reading, SurfaceFailureReason, SurfaceId, TaskbarItem, TaskbarLabelView, TrayView,
-    UsageCardView, UsageWindow, WindowView,
+    AllowanceKind, CardDesign, FetchError, Forecast, IconColor, LabelSegment, ProviderId,
+    ProviderView, RESET_LABEL_PREFIX, Reading, SurfaceFailureReason, SurfaceId, TaskbarItem,
+    TaskbarLabelView, TrayView, UsageCardView, UsageWindow, WindowView,
 };
 use crate::time::ObservedAt;
 use crate::wording::{
@@ -338,8 +338,13 @@ pub fn build_taskbar_label_view(views: &[ProviderView]) -> TaskbarLabelView {
 }
 
 /// Build the left-click [`UsageCardView`] for all enabled providers.
-pub fn build_usage_card_view(views: Vec<ProviderView>, now: DateTime<Utc>) -> UsageCardView {
+pub fn build_usage_card_view(
+    views: Vec<ProviderView>,
+    design: CardDesign,
+    now: DateTime<Utc>,
+) -> UsageCardView {
     UsageCardView {
+        design,
         providers: views,
         generated_at: ObservedAt(now),
     }
@@ -527,7 +532,10 @@ fn build_window_view(
         match w.resets_at {
             None => "Reset unknown".to_string(),
             Some(r) if r.0 <= now => "Reset pending".to_string(),
-            Some(r) => format!("Resets in {}", format_countdown_long(Some(r), now)),
+            Some(r) => format!(
+                "{RESET_LABEL_PREFIX}{}",
+                format_countdown_long(Some(r), now)
+            ),
         }
     };
 

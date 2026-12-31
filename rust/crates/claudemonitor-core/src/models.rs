@@ -75,6 +75,42 @@ impl ProviderId {
     }
 }
 
+/// How the usage card shows the limits.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum CardDesign {
+    /// One box for each provider, with everything that is known about it.
+    Boxes,
+    /// Two thin bars side by side for each provider.
+    #[default]
+    SlimBars,
+    /// A table with large percentages and no bars.
+    Numbers,
+}
+
+impl CardDesign {
+    /// Every design in the order of the Settings window.
+    pub const ALL: [CardDesign; 3] = [CardDesign::Boxes, CardDesign::SlimBars, CardDesign::Numbers];
+
+    /// Name of this design in the Settings window.
+    pub const fn label(self) -> &'static str {
+        match self {
+            CardDesign::Boxes => "Boxes",
+            CardDesign::SlimBars => "Slim bars",
+            CardDesign::Numbers => "Numbers",
+        }
+    }
+
+    /// One short sentence about this design for the Settings window.
+    pub const fn description(self) -> &'static str {
+        match self {
+            CardDesign::Boxes => "All the data, in a high card",
+            CardDesign::SlimBars => "All limits, half the height",
+            CardDesign::Numbers => "A table, no bars",
+        }
+    }
+}
+
 /// Reasoning effort choices accepted by the CLIs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
 #[serde(rename_all = "lowercase")]
@@ -310,6 +346,18 @@ pub struct WindowView {
     pub is_limiting: bool,
 }
 
+/// Words that a reset label has before the time.
+pub const RESET_LABEL_PREFIX: &str = "Resets in ";
+
+impl WindowView {
+    /// Return the reset label for a narrow place: `3h 41m`, not `Resets in 3h 41m`.
+    pub fn short_reset_label(&self) -> &str {
+        self.reset_label
+            .strip_prefix(RESET_LABEL_PREFIX)
+            .unwrap_or(&self.reset_label)
+    }
+}
+
 /// Single cleaned projection for one provider, shared by all surfaces.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ProviderView {
@@ -361,6 +409,7 @@ pub struct TaskbarLabelView {
 /// Combined state rendered by the left-click usage card popup.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct UsageCardView {
+    pub design: CardDesign,
     pub providers: Vec<ProviderView>,
     pub generated_at: ObservedAt,
 }

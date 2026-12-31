@@ -2,7 +2,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::models::{EffortLevel, ProviderId, TaskbarItem};
+use crate::models::{CardDesign, EffortLevel, ProviderId, TaskbarItem};
 use crate::notifications::parse_hhmm;
 
 /// Starter TOML seeded on first launch.
@@ -39,6 +39,10 @@ providers = ["claude", "codex", "gemini"]
 claude_items = ["five_hour_left", "five_hour_reset"]
 codex_items = ["five_hour_left", "five_hour_reset"]
 gemini_items = ["five_hour_left", "five_hour_reset"]
+
+[card]
+# Design of the usage card: boxes, slim_bars, numbers.
+design = "slim_bars"
 
 [claude]
 enabled = true
@@ -257,6 +261,12 @@ fn keep_first_of_each<T: Copy + PartialEq>(entries: &mut Vec<T>) {
     });
 }
 
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct CardConfig {
+    pub design: CardDesign,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ProviderConfig {
     #[serde(default = "default_true")]
@@ -327,6 +337,8 @@ pub struct Config {
     pub alerts: AlertsConfig,
     #[serde(default)]
     pub taskbar: TaskbarConfig,
+    #[serde(default)]
+    pub card: CardConfig,
     #[serde(default = "ProviderConfig::claude_default")]
     pub claude: ProviderConfig,
     #[serde(default = "ProviderConfig::codex_default")]
@@ -342,6 +354,7 @@ impl Default for Config {
             thresholds: ThresholdsConfig::default(),
             alerts: AlertsConfig::default(),
             taskbar: TaskbarConfig::default(),
+            card: CardConfig::default(),
             claude: ProviderConfig::claude_default(),
             codex: ProviderConfig::codex_default(),
             gemini: ProviderConfig::gemini_default(),
@@ -375,6 +388,7 @@ impl Config {
         let thresholds = parse_section(table, "thresholds").unwrap_or_default();
         let alerts = parse_alerts_section(table);
         let taskbar = parse_taskbar_section(table);
+        let card = parse_section(table, "card").unwrap_or_default();
         let claude = parse_provider_section(
             table,
             "claude",
@@ -396,6 +410,7 @@ impl Config {
             thresholds,
             alerts,
             taskbar,
+            card,
             claude,
             codex,
             gemini,

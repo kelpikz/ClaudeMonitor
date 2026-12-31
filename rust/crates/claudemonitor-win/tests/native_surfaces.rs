@@ -10,8 +10,9 @@ use std::time::Duration as StdDuration;
 
 use chrono::{Duration, TimeZone, Utc};
 use claudemonitor_core::models::{
-    AllowanceKind, Forecast, IconColor, LabelSegment, NotificationEvent, ProviderId, ProviderView,
-    Rect, SurfaceFailureReason, TaskbarLabelView, ThemeMode, TrayView, UsageCardView, WindowView,
+    AllowanceKind, CardDesign, Forecast, IconColor, LabelSegment, NotificationEvent, ProviderId,
+    ProviderView, Rect, SurfaceFailureReason, TaskbarLabelView, ThemeMode, TrayView, UsageCardView,
+    WindowView,
 };
 use claudemonitor_core::placement::place_taskbar_label;
 use claudemonitor_core::time::{ObservedAt, ResetsAt};
@@ -92,6 +93,7 @@ fn sample_label_view() -> TaskbarLabelView {
 fn sample_card_view() -> UsageCardView {
     let now = Utc.with_ymd_and_hms(2026, 12, 27, 16, 0, 0).unwrap();
     UsageCardView {
+        design: CardDesign::default(),
         providers: vec![ProviderView {
             provider: ProviderId::Claude,
             icon_color: IconColor::Green,

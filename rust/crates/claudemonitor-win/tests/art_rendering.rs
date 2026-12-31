@@ -4,7 +4,7 @@
 use chrono::{Duration, TimeZone, Utc};
 use claudemonitor_core::models::{
     AllowanceFilter, AllowanceKind, AllowancePeriod, AllowancePoint, AllowanceReport,
-    AllowanceResetMarker, AllowanceSegment, Forecast, IconColor, LabelSegment,
+    AllowanceResetMarker, AllowanceSegment, CardDesign, Forecast, IconColor, LabelSegment,
     ProviderAllowanceChart, ProviderId, ProviderView, Rect, TaskbarLabelView, ThemeMode, TrayView,
     UsageCardView, WindowView,
 };
@@ -102,6 +102,7 @@ fn sample_usage_card() -> UsageCardView {
     };
 
     UsageCardView {
+        design: CardDesign::Boxes,
         providers: vec![claude, codex],
         generated_at: ObservedAt(now),
     }
@@ -352,6 +353,7 @@ fn usage_card_renders_at_100_and_125_dpi_in_light_and_dark_themes() {
 
     // Empty providers card also renders cleanly.
     let empty_card = UsageCardView {
+        design: CardDesign::Boxes,
         providers: vec![],
         generated_at: card.generated_at,
     };

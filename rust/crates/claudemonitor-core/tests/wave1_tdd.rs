@@ -13,8 +13,8 @@ use claudemonitor_core::cli_command::{
 };
 use claudemonitor_core::config::{AlertsConfig, Config, ProviderConfig, ThresholdsConfig};
 use claudemonitor_core::models::{
-    AllowanceKind, CliReply, EffortLevel, FetchError, Forecast, IconColor, ProviderId, Reading,
-    Rect, SurfaceFailureReason, UsageWindow,
+    AllowanceKind, CardDesign, CliReply, EffortLevel, FetchError, Forecast, IconColor, ProviderId,
+    Reading, Rect, SurfaceFailureReason, UsageWindow,
 };
 use claudemonitor_core::notifications::{NotificationTracker, is_in_quiet_hours, parse_hhmm};
 use claudemonitor_core::nudge::{NudgeStateMachine, future_reset_time, nudge_reason};
@@ -943,7 +943,7 @@ fn provider_tray_taskbar_and_card_views_snapshot() {
     let taskbar = build_taskbar_label_view(&[claude_view.clone(), codex_view.clone()]);
     assert_eq!(taskbar.segments.len(), 2);
 
-    let card = build_usage_card_view(vec![claude_view, codex_view], t0);
+    let card = build_usage_card_view(vec![claude_view, codex_view], CardDesign::Boxes, t0);
     assert_eq!(card.providers.len(), 2);
 
     // Disabled/empty providers -> grey icon + Settings hint
