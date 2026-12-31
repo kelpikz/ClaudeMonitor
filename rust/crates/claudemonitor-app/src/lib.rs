@@ -7,6 +7,7 @@
 slint::include_modules!();
 
 pub mod app_icon;
+pub mod card_picker;
 pub mod inbox;
 pub mod label_editor;
 pub mod label_layout;

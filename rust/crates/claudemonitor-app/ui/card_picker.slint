@@ -1,0 +1,165 @@
+import { Palette } from "std-widgets.slint";
+
+// One design of the usage card.
+export struct CardDesignItem {
+    name: string,
+    description: string,
+    // The card in its real size, and a small copy of it.
+    picture: image,
+    thumbnail: image,
+}
+
+// One design in the list: a small picture, a radio mark, the name, and the description.
+component DesignTile inherits Rectangle {
+    in property <CardDesignItem> design;
+    in property <bool> is-selected;
+    in property <bool> has-focus;
+    in property <brush> desk;
+    in property <color> border;
+    in property <color> muted;
+    callback chosen();
+
+    accessible-role: radio-button;
+    accessible-label: root.design.name;
+    accessible-description: root.design.description;
+    accessible-checkable: true;
+    accessible-checked: root.is-selected;
+    accessible-action-default => { root.chosen(); }
+
+    height: 104px;
+    border-radius: 8px;
+    border-width: root.is-selected ? 2px : 1px;
+    border-color: root.is-selected ? Palette.accent-background : root.border;
+    background: touch.has-hover || root.has-focus ? Palette.control-background : transparent;
+
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.chosen(); }
+    }
+
+    HorizontalLayout {
+        padding: 8px;
+        spacing: 10px;
+
+        Rectangle {
+            width: 100px;
+            background: root.desk;
+            border-radius: 5px;
+            Image {
+                source: root.design.thumbnail;
+                width: self.source.width * 1phx;
+                height: self.source.height * 1phx;
+            }
+        }
+
+        VerticalLayout {
+            alignment: center;
+            spacing: 4px;
+            HorizontalLayout {
+                spacing: 7px;
+                VerticalLayout {
+                    alignment: center;
+                    Rectangle {
+                        width: 14px;
+                        height: 14px;
+                        border-radius: 7px;
+                        border-width: root.is-selected ? 4px : 1px;
+                        border-color: root.is-selected ? Palette.accent-background : root.muted;
+                    }
+                }
+                Text {
+                    horizontal-stretch: 1;
+                    text: root.design.name;
+                    font-weight: 600;
+                    vertical-alignment: center;
+                }
+            }
+            Text {
+                text: root.design.description;
+                color: root.muted;
+                font-size: 12px;
+                wrap: word-wrap;
+            }
+        }
+    }
+}
+
+// Lets the user choose a design of the usage card and shows that design in its real size.
+export component CardPicker inherits HorizontalLayout {
+    in property <[CardDesignItem]> designs;
+    in-out property <int> selected-index;
+    in property <color> border;
+    in property <color> muted;
+    // The user has chosen another design.
+    callback edited();
+
+    property <bool> is-dark: Palette.color-scheme == ColorScheme.dark;
+    property <brush> desk: root.is-dark ? #0c0d11 : #cfd5df;
+
+    function choose(index: int) {
+        if (index >= 0 && index < root.designs.length && index != root.selected-index) {
+            root.selected-index = index;
+            root.edited();
+        }
+    }
+
+    spacing: 14px;
+
+    VerticalLayout {
+        width: 240px;
+        alignment: start;
+
+        keys := FocusScope {
+            accessible-role: radio-group;
+            accessible-label: "Design of the usage card";
+            key-pressed(event) => {
+                if (event.text == Key.UpArrow || event.text == Key.LeftArrow) {
+                    root.choose(root.selected-index - 1);
+                    return accept;
+                } else if (event.text == Key.DownArrow || event.text == Key.RightArrow) {
+                    root.choose(root.selected-index + 1);
+                    return accept;
+                }
+                return reject;
+            }
+
+            VerticalLayout {
+                spacing: 8px;
+                for design[index] in root.designs : DesignTile {
+                    design: design;
+                    is-selected: index == root.selected-index;
+                    has-focus: keys.has-focus && self.is-selected;
+                    desk: root.desk;
+                    border: root.border;
+                    muted: root.muted;
+                    chosen => {
+                        keys.focus();
+                        root.choose(index);
+                    }
+                }
+            }
+        }
+    }
+
+    Rectangle {
+        horizontal-stretch: 1;
+        background: root.desk;
+        border-radius: 8px;
+
+        VerticalLayout {
+            padding-top: 16px;
+            padding-bottom: 16px;
+            alignment: center;
+            HorizontalLayout {
+                alignment: center;
+                if root.selected-index >= 0 && root.selected-index < root.designs.length : Image {
+                    source: root.designs[root.selected-index].picture;
+                    width: self.source.width * 1phx;
+                    height: self.source.height * 1phx;
+                    accessible-role: image;
+                    accessible-label: "Usage card: " + root.designs[root.selected-index].name;
+                }
+            }
+        }
+    }
+}

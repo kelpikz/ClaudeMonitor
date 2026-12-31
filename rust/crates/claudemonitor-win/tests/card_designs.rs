@@ -7,7 +7,7 @@ use claudemonitor_core::models::{
 };
 use claudemonitor_core::time::ObservedAt;
 use claudemonitor_win::card_art::{measure_usage_card, render_usage_card};
-use claudemonitor_win::d2d::{D2dRenderer, RgbaBitmap};
+use claudemonitor_win::d2d::{BgraBitmap, D2dRenderer, RgbaBitmap};
 
 const DARK_BANNER: (u8, u8, u8) = (76, 34, 34);
 const GREEN_BAR: (u8, u8, u8) = (46, 160, 67);
@@ -101,6 +101,33 @@ fn mean_brightness(bitmap: &RgbaBitmap) -> f64 {
         .map(|px| f64::from(px[0]) + f64::from(px[1]) + f64::from(px[2]))
         .sum();
     sum / (3 * pixels.len()) as f64
+}
+
+#[test]
+fn a_shrunk_picture_keeps_its_shape_and_its_mean_color() {
+    let mut pixels = Vec::new();
+    for y in 0..40u32 {
+        for _ in 0..80u32 {
+            // Rows are white and transparent in turn.
+            let value = if y % 2 == 0 { 255 } else { 0 };
+            pixels.extend([value; 4]);
+        }
+    }
+    let big = BgraBitmap {
+        width: 80,
+        height: 40,
+        pixels,
+    };
+
+    let small = big.shrunk_to_fit(20, 20);
+    assert_eq!((small.width, small.height), (20, 10));
+    assert_eq!(small.pixels.len(), 20 * 10 * 4);
+    let is_half = |&byte: &u8| (126..=129).contains(&byte);
+    assert!(small.pixels.iter().all(is_half), "all rows are half white");
+
+    let uneven = big.shrunk_to_fit(70, 7);
+    assert_eq!((uneven.width, uneven.height), (14, 7));
+    assert_eq!(big.shrunk_to_fit(500, 500), big, "it never grows");
 }
 
 #[test]

@@ -17,9 +17,9 @@ use claudemonitor_app::logging::{
 };
 use claudemonitor_app::poll_cmd::{attach_parent_console, run_poll_with_registry};
 use claudemonitor_app::settings_bridge::{
-    PendingSettings, ProjectFilter, SettingsError, chart_canvas_size, dpi_from_scale_factor,
-    format_low_thresholds, parse_low_thresholds, project_rows, provider_from_index,
-    provider_to_index,
+    PendingSettings, ProjectFilter, SettingsError, card_design_from_index, card_design_to_index,
+    chart_canvas_size, dpi_from_scale_factor, format_low_thresholds, parse_low_thresholds,
+    project_rows, provider_from_index, provider_to_index,
 };
 use claudemonitor_app::surfaces::{CardRender, CardToggle, SurfaceHealth};
 use claudemonitor_app::workers::{
@@ -28,7 +28,7 @@ use claudemonitor_app::workers::{
 use claudemonitor_app::writer::{AllowanceReload, OrderedWriter, WriteJob, WriteTargets};
 use claudemonitor_core::config::Config;
 use claudemonitor_core::models::{
-    AllowanceFilter, AllowanceObservation, EffortLevel, FetchError, LocalUsageReport,
+    AllowanceFilter, AllowanceObservation, CardDesign, EffortLevel, FetchError, LocalUsageReport,
     ProjectUsageRow, ProviderId, Reading, SurfaceFailureReason, SurfaceId, UsageWindow,
 };
 use claudemonitor_core::state::Msg;
@@ -848,6 +848,32 @@ fn a_taskbar_switch_from_outside_moves_the_baseline_and_an_untouched_draft() {
     assert!(!pending.draft().taskbar.enabled);
     pending.rebase_taskbar(true);
     assert!(pending.draft().taskbar.enabled);
+}
+
+#[test]
+fn a_chosen_card_design_is_committed_and_can_be_dropped() {
+    let config = Config::default();
+    let mut pending = PendingSettings::from_config(&config, false);
+    pending.edit(|form| form.card_design = CardDesign::Numbers);
+    assert!(pending.is_dirty());
+    assert_eq!(pending.discard().card_design, CardDesign::SlimBars);
+
+    pending.edit(|form| form.card_design = CardDesign::Boxes);
+    let commit = pending.commit(&config).unwrap();
+    assert!(commit.config_changed);
+    assert_eq!(commit.config.card.design, CardDesign::Boxes);
+    assert!(!pending.is_dirty());
+}
+
+#[test]
+fn every_card_design_has_its_own_place_in_the_window() {
+    for (index, design) in CardDesign::ALL.into_iter().enumerate() {
+        assert_eq!(card_design_to_index(design), index as i32);
+        assert_eq!(card_design_from_index(index as i32), design);
+    }
+    for unknown in [-1, 3] {
+        assert_eq!(card_design_from_index(unknown), CardDesign::default());
+    }
 }
 
 #[test]

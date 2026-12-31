@@ -4,7 +4,7 @@ use std::rc::Rc;
 
 use claudemonitor_core::config::{Config, ProviderConfig, TaskbarConfig};
 use claudemonitor_core::models::{
-    AllowanceFilter, AllowanceKind, AllowancePeriod, AllowanceReport, EffortLevel,
+    AllowanceFilter, AllowanceKind, AllowancePeriod, AllowanceReport, CardDesign, EffortLevel,
     LocalUsageReport, ProviderId, ProviderLocalSummary, SurfaceId,
 };
 use claudemonitor_core::notifications::parse_hhmm;
@@ -53,7 +53,7 @@ impl ProviderForm {
     }
 }
 
-/// Complete buffered form state for the Settings tabs (General, Providers, Alerts, Taskbar).
+/// Complete buffered form state for the Settings tabs (General, Providers, Alerts, Taskbar, Card).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SettingsForm {
     pub start_with_windows: bool,
@@ -69,6 +69,7 @@ pub struct SettingsForm {
     pub quiet_hours_start: String,
     pub quiet_hours_end: String,
     pub taskbar: TaskbarConfig,
+    pub card_design: CardDesign,
 }
 
 impl SettingsForm {
@@ -88,6 +89,7 @@ impl SettingsForm {
             quiet_hours_start: config.alerts.quiet_hours_start.clone(),
             quiet_hours_end: config.alerts.quiet_hours_end.clone(),
             taskbar: config.taskbar.clone(),
+            card_design: config.card.design,
         }
     }
 
@@ -274,6 +276,7 @@ impl PendingSettings {
         next.alerts.quiet_hours_start = self.draft.quiet_hours_start.trim().to_string();
         next.alerts.quiet_hours_end = self.draft.quiet_hours_end.trim().to_string();
         next.taskbar = self.draft.taskbar.clone();
+        next.card.design = self.draft.card_design;
         next.sanitize();
 
         let config_changed = &next != base_config;
@@ -392,11 +395,14 @@ pub fn project_rows(report: &LocalUsageReport, filter: ProjectFilter) -> Vec<Pro
 /// Index of the tab with the 30-day totals of a provider.
 const TAB_PROVIDERS: i32 = 1;
 
+/// Index of the Card tab.
+pub const TAB_CARD: i32 = 4;
+
 /// Index of the Usage tab.
-pub const TAB_USAGE: i32 = 4;
+pub const TAB_USAGE: i32 = 5;
 
 /// Index of the Projects tab.
-const TAB_PROJECTS: i32 = 5;
+const TAB_PROJECTS: i32 = 6;
 
 /// Return whether a tab shows data that is read from disk when the tab opens.
 pub fn tab_reads_saved_data(tab: i32) -> bool {
@@ -444,6 +450,22 @@ pub fn provider_to_index(provider: ProviderId) -> i32 {
         .iter()
         .position(|&listed| listed == provider)
         .unwrap_or(0) as i32
+}
+
+/// Map a [`CardDesign`] to its place in the Card tab.
+pub fn card_design_to_index(design: CardDesign) -> i32 {
+    CardDesign::ALL
+        .iter()
+        .position(|&listed| listed == design)
+        .unwrap_or(0) as i32
+}
+
+/// Map a place in the Card tab to its [`CardDesign`].
+pub fn card_design_from_index(index: i32) -> CardDesign {
+    usize::try_from(index)
+        .ok()
+        .and_then(|position| CardDesign::ALL.get(position).copied())
+        .unwrap_or_default()
 }
 
 /// Map an [`EffortLevel`] to its index in the Settings ComboBox.
@@ -523,6 +545,7 @@ pub fn apply_form_to_window(
     window.set_quiet_hours_end(SharedString::from(draft.quiet_hours_end.as_str()));
 
     window.set_taskbar_enabled(draft.taskbar.enabled);
+    window.set_card_design_index(card_design_to_index(draft.card_design));
 }
 
 /// Read the current widget values from `window` into `pending`'s draft for `selected_provider`.
@@ -552,6 +575,7 @@ pub fn read_window_into_pending(
         draft.quiet_hours_end = window.get_quiet_hours_end().to_string();
 
         draft.taskbar.enabled = window.get_taskbar_enabled();
+        draft.card_design = card_design_from_index(window.get_card_design_index());
     });
     window.set_dirty(pending.is_dirty());
 }

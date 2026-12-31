@@ -14,7 +14,9 @@ import {
     VerticalBox,
 } from "std-widgets.slint";
 import { EditorCursor, EditorKey, EditorLook, EditorPart, EditorView, LabelEditor } from "label_editor.slint";
+import { CardDesignItem, CardPicker } from "card_picker.slint";
 
+export { CardDesignItem }
 export { EditorCursor, EditorKey, EditorLook, EditorPart, EditorView }
 
 export struct UsageSummaryItem {
@@ -94,7 +96,11 @@ export component SettingsWindow inherits Window {
     in-out property <EditorView> label-view;
     out property <float> label-editor-width;
 
-    // Tab 4: Usage (live filters, NOT buffered by Apply/Cancel)
+    // Tab 4: Card
+    in property <[CardDesignItem]> card-designs;
+    in-out property <int> card-design-index: 0;
+
+    // Tab 5: Usage (live filters, NOT buffered by Apply/Cancel)
     in-out property <int> usage-window-index: 1; // 0 = 5-hour, 1 = 7-day
     in-out property <int> usage-period-index: 1; // 0 = 24 hours, 1 = 7 days
     in property <[UsageSummaryItem]> usage-summary-rows: [];
@@ -105,7 +111,7 @@ export component SettingsWindow inherits Window {
     in-out property <int> usage-chart-pixel-height: 0;
     in property <string> usage-weekly-footer: "";
 
-    // Tab 5: Projects (live filter, NOT buffered by Apply/Cancel)
+    // Tab 6: Projects (live filter, NOT buffered by Apply/Cancel)
     in-out property <int> project-provider-filter-index: 0; // 0 = All, 1 = Claude, 2 = Codex, 3 = Gemini
     in property <[ProjectRowItem]> project-rows: [];
     in property <string> projects-status-text: "";
@@ -610,7 +616,35 @@ export component SettingsWindow inherits Window {
             }
 
             // -----------------------------------------------------------------
-            // Tab 4: Usage (live view)
+            // Tab 4: Card
+            // -----------------------------------------------------------------
+            Tab {
+                title: "Card";
+                ScrollView {
+                    VerticalBox {
+                        padding: 12px;
+                        spacing: 12px;
+
+                        Text {
+                            text: "Choose how the usage card above the taskbar looks.";
+                            color: root.muted-text;
+                            wrap: word-wrap;
+                        }
+
+                        CardPicker {
+                            vertical-stretch: 1;
+                            designs: root.card-designs;
+                            selected-index <=> root.card-design-index;
+                            border: root.subtle-border;
+                            muted: root.muted-text;
+                            edited => { root.form-edited(); }
+                        }
+                    }
+                }
+            }
+
+            // -----------------------------------------------------------------
+            // Tab 5: Usage (live view)
             // -----------------------------------------------------------------
             Tab {
                 title: "Usage";
@@ -683,7 +717,7 @@ export component SettingsWindow inherits Window {
                             root.usage-chart-pixel-width = self.pixel-width;
                             root.usage-chart-pixel-height = self.pixel-height;
                             // Opening the tab draws the chart too, so a hidden chart can wait.
-                            if (root.active-tab == 4) {
+                            if (root.active-tab == 5) {
                                 root.usage-chart-resized();
                             }
                         }
@@ -723,7 +757,7 @@ export component SettingsWindow inherits Window {
             }
 
             // -----------------------------------------------------------------
-            // Tab 5: Projects (live view)
+            // Tab 6: Projects (live view)
             // -----------------------------------------------------------------
             Tab {
                 title: "Projects";
