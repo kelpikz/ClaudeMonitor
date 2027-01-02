@@ -3,6 +3,7 @@
 pub mod bridge;
 pub mod card_art;
 pub mod chart_art;
+mod chart_axis;
 pub mod d2d;
 pub mod dpi;
 pub mod error;

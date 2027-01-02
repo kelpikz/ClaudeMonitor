@@ -4,8 +4,8 @@
 use chrono::{DateTime, Duration, TimeZone, Utc};
 use claudemonitor_core::allowance::{RESET_TOLERANCE_SECONDS, build_allowance_report};
 use claudemonitor_core::models::{
-    AllowanceFilter, AllowanceKind, AllowanceObservation, AllowancePeriod, FetchError,
-    ProviderAllowanceChart, ProviderId, UsageWindow,
+    AllowanceFilter, AllowanceKind, AllowanceObservation, AllowancePeriod, AllowanceReport,
+    FetchError, ProviderAllowanceChart, ProviderId, UsageWindow,
 };
 use claudemonitor_core::time::{ObservedAt, ResetsAt};
 
@@ -55,13 +55,18 @@ fn failure(minutes_ago: i64) -> AllowanceObservation {
     }
 }
 
-/// Build the Codex weekly chart of `rows`.
-fn codex_chart(rows: &[AllowanceObservation]) -> ProviderAllowanceChart {
+/// Build the weekly report of `rows`.
+fn weekly_report(rows: &[AllowanceObservation]) -> AllowanceReport {
     let filter = AllowanceFilter {
         window: AllowanceKind::SevenDay,
         period: AllowancePeriod::Days7,
     };
     build_allowance_report(rows, &[], &[], filter, now(), &[ProviderId::Codex])
+}
+
+/// Build the Codex weekly chart of `rows`.
+fn codex_chart(rows: &[AllowanceObservation]) -> ProviderAllowanceChart {
+    weekly_report(rows)
         .providers
         .into_iter()
         .find(|chart| chart.provider == ProviderId::Codex)
@@ -112,7 +117,6 @@ fn an_early_reset_starts_a_new_line_and_is_marked() {
         idle_reading(1),
     ]);
     assert_eq!(segment_values(&chart), [vec![50.0], vec![0.0, 0.0]]);
-    assert!(!chart.segments[1].continues_window);
     let resets: Vec<_> = chart.resets.iter().map(|r| r.timestamp).collect();
     assert_eq!(resets, [now() - Duration::minutes(2)]);
 }
@@ -150,7 +154,7 @@ fn a_drop_in_usage_with_reset_time_jitter_is_not_marked() {
 }
 
 #[test]
-fn a_gap_or_a_failure_in_the_same_window_continues_it() {
+fn a_gap_or_a_failure_in_the_same_window_splits_the_line() {
     let resets_at = now() + Duration::days(5);
     let chart = codex_chart(&[
         reading(60, 10.0, resets_at),
@@ -159,26 +163,22 @@ fn a_gap_or_a_failure_in_the_same_window_continues_it() {
         reading(28, 15.0, resets_at),
     ]);
     assert_eq!(segment_values(&chart), [vec![10.0], vec![14.0], vec![15.0]]);
-    let continues: Vec<bool> = chart.segments.iter().map(|s| s.continues_window).collect();
-    assert_eq!(continues, [false, true, true]);
 }
 
 #[test]
-fn a_confirmed_reset_does_not_continue_the_window_before_it() {
+fn a_confirmed_reset_starts_a_new_line() {
     let reset = now() - Duration::seconds(90);
     let chart = codex_chart(&[reading(2, 80.0, reset), idle_reading(1)]);
     assert_eq!(segment_values(&chart), [vec![80.0], vec![0.0]]);
-    assert!(!chart.segments[1].continues_window);
     assert_eq!(chart.resets.len(), 1);
     assert_eq!(chart.resets[0].timestamp, reset);
 }
 
 #[test]
-fn a_gap_between_an_idle_limit_and_a_new_window_is_not_bridged() {
+fn a_gap_between_an_idle_limit_and_a_new_window_splits_the_line() {
     for idle in [idle_reading(900), reading_without_reset(900, 0.0)] {
         let chart = codex_chart(&[idle, reading(1, 40.0, now() + Duration::days(3))]);
         assert_eq!(segment_values(&chart), [vec![0.0], vec![40.0]]);
-        assert!(!chart.segments[1].continues_window);
     }
 }
 
@@ -204,7 +204,6 @@ fn a_failure_next_to_a_stray_reading_is_still_a_gap() {
         reading(1, 28.0, resets_at),
     ]);
     assert_eq!(segment_values(&chart), [vec![28.0], vec![28.0]]);
-    assert!(chart.segments[1].continues_window);
 }
 
 #[test]
@@ -240,4 +239,80 @@ fn a_reset_before_the_period_is_not_shown() {
     ]);
     assert_eq!(segment_values(&chart), [vec![0.0]]);
     assert!(chart.resets.is_empty());
+}
+
+/// Return the folds of the weekly report of `rows` as minutes before now.
+fn folds_in_minutes_ago(rows: &[AllowanceObservation]) -> Vec<(i64, i64)> {
+    let minutes_ago = |at: DateTime<Utc>| (now() - at).num_minutes();
+    weekly_report(rows)
+        .folds
+        .iter()
+        .map(|fold| (minutes_ago(fold.start), minutes_ago(fold.end)))
+        .collect()
+}
+
+/// The same reading, but of Claude.
+fn of_claude(row: AllowanceObservation) -> AllowanceObservation {
+    AllowanceObservation {
+        provider: ProviderId::Claude,
+        ..row
+    }
+}
+
+#[test]
+fn only_a_gap_of_six_hours_or_more_is_folded() {
+    assert_eq!(
+        folds_in_minutes_ago(&[idle_reading(361), idle_reading(1)]),
+        [(361, 1)]
+    );
+    assert!(folds_in_minutes_ago(&[idle_reading(360), idle_reading(1)]).is_empty());
+}
+
+#[test]
+fn every_long_gap_is_its_own_fold() {
+    let day = 24 * 60;
+    let rows: Vec<_> = [3 * day, 3 * day - 600, 2 * day, 2 * day - 600, 1]
+        .map(idle_reading)
+        .to_vec();
+    assert_eq!(
+        folds_in_minutes_ago(&rows),
+        [
+            (3 * day, 3 * day - 600),
+            (3 * day - 600, 2 * day),
+            (2 * day, 2 * day - 600),
+            (2 * day - 600, 1)
+        ]
+    );
+}
+
+#[test]
+fn a_gap_is_folded_only_where_every_provider_has_no_readings() {
+    let rows = [
+        idle_reading(900),
+        of_claude(idle_reading(880)),
+        of_claude(idle_reading(20)),
+        idle_reading(1),
+    ];
+    assert_eq!(folds_in_minutes_ago(&rows), [(880, 20)]);
+
+    let mut covered = rows.to_vec();
+    covered.extend((1..=5).map(|step| of_claude(idle_reading(20 + step * 150))));
+    assert!(folds_in_minutes_ago(&covered).is_empty());
+}
+
+#[test]
+fn failed_fetches_do_not_stop_a_fold() {
+    let rows = [
+        idle_reading(600),
+        failure(400),
+        failure(200),
+        idle_reading(1),
+    ];
+    assert_eq!(folds_in_minutes_ago(&rows), [(600, 1)]);
+}
+
+#[test]
+fn time_before_the_first_and_after_the_last_reading_is_not_folded() {
+    assert!(folds_in_minutes_ago(&[]).is_empty());
+    assert!(folds_in_minutes_ago(&[idle_reading(1000)]).is_empty());
 }

@@ -1,12 +1,13 @@
 //! Rendering, DPI, theme, and pixel-sanity tests for tray icon, taskbar label,
 //! usage card, and allowance history chart artwork.
 
-use chrono::{Duration, TimeZone, Utc};
+use chrono::{DateTime, Duration, TimeZone, Utc};
+use claudemonitor_core::allowance::build_allowance_report;
 use claudemonitor_core::models::{
-    AllowanceFilter, AllowanceKind, AllowancePeriod, AllowancePoint, AllowanceReport,
-    AllowanceResetMarker, AllowanceSegment, CardDesign, Forecast, IconColor, LabelSegment,
-    ProviderAllowanceChart, ProviderId, ProviderView, Rect, TaskbarLabelView, ThemeMode, TrayView,
-    UsageCardView, WindowView,
+    AllowanceFilter, AllowanceKind, AllowanceObservation, AllowancePeriod, AllowancePoint,
+    AllowanceReport, AllowanceResetMarker, AllowanceSegment, CardDesign, Forecast, IconColor,
+    LabelSegment, ProviderAllowanceChart, ProviderId, ProviderView, Rect, TaskbarLabelView,
+    ThemeMode, TrayView, UsageCardView, UsageWindow, WindowView,
 };
 use claudemonitor_core::placement::place_taskbar_label;
 use claudemonitor_core::time::{ObservedAt, ResetsAt};
@@ -119,7 +120,6 @@ fn sample_allowance_report(period: AllowancePeriod) -> AllowanceReport {
         provider: ProviderId::Claude,
         segments: vec![
             AllowanceSegment {
-                continues_window: false,
                 points: vec![
                     AllowancePoint {
                         timestamp: start + Duration::hours(1),
@@ -137,7 +137,6 @@ fn sample_allowance_report(period: AllowancePeriod) -> AllowanceReport {
             },
             // Explicit gap before reset, then fresh ramp
             AllowanceSegment {
-                continues_window: false,
                 points: vec![
                     AllowancePoint {
                         timestamp: start + Duration::hours(12),
@@ -165,7 +164,6 @@ fn sample_allowance_report(period: AllowancePeriod) -> AllowanceReport {
     let codex_chart = ProviderAllowanceChart {
         provider: ProviderId::Codex,
         segments: vec![AllowanceSegment {
-            continues_window: false,
             points: vec![AllowancePoint {
                 timestamp: start + Duration::hours(15),
                 used_pct: 33.0,
@@ -188,6 +186,7 @@ fn sample_allowance_report(period: AllowancePeriod) -> AllowanceReport {
         },
         range_start: start,
         range_end: end,
+        folds: vec![],
         providers: vec![claude_chart, codex_chart],
     }
 }
@@ -449,45 +448,96 @@ fn the_dates_are_the_only_text_below_the_graphs_at_every_scale() {
     }
 }
 
-/// Count the pixels in the middle fifth of the canvas that are more orange than a fill.
-fn orange_line_pixels_in_the_middle(rgba: &RgbaBitmap) -> usize {
-    let middle = rgba.width * 2 / 5..rgba.width * 3 / 5;
-    (0..rgba.height)
-        .flat_map(|y| middle.clone().map(move |x| (x, y)))
-        .filter(|&(x, y)| {
-            let i = ((y * rgba.width + x) * 4) as usize;
-            rgba.pixels[i] as i32 - rgba.pixels[i + 2] as i32 > 40
-        })
-        .count()
+/// A Claude reading of 50% taken `minutes_ago`, as the app stores it.
+fn claude_observation(end: DateTime<Utc>, minutes_ago: i64) -> AllowanceObservation {
+    AllowanceObservation {
+        provider: ProviderId::Claude,
+        observed_at: ObservedAt(end - Duration::minutes(minutes_ago)),
+        poll_interval_seconds: 300,
+        five_hour: Some(UsageWindow {
+            utilization_pct: 50.0,
+            resets_at: Some(ResetsAt(end + Duration::hours(1))),
+        }),
+        seven_day: None,
+        fetch_error: None,
+    }
+}
+
+/// Build the 24-hour report of a PC that was off between two times, given in minutes ago.
+fn report_with_pc_off(off_from: i64, off_to: i64) -> AllowanceReport {
+    let end = Utc.with_ymd_and_hms(2026, 12, 27, 14, 0, 0).unwrap();
+    let rows: Vec<_> = (0..=24 * 12)
+        .map(|step| step * 5)
+        .filter(|minutes_ago| !(off_to + 1..off_from).contains(minutes_ago))
+        .map(|minutes_ago| claude_observation(end, minutes_ago))
+        .collect();
+    let filter = AllowanceFilter {
+        window: AllowanceKind::FiveHour,
+        period: AllowancePeriod::Hours24,
+    };
+    build_allowance_report(&rows, &[], &[], filter, end, &[ProviderId::Claude])
+}
+
+/// Return the width of the widest hole in Claude's line, in pixels.
+fn widest_hole_in_claude_line(rgba: &RgbaBitmap) -> u32 {
+    let is_orange = |x: u32, y: u32| {
+        let i = ((y * rgba.width + x) * 4) as usize;
+        rgba.pixels[i] as i32 - rgba.pixels[i + 2] as i32 > 40
+    };
+    let columns: Vec<u32> = (0..rgba.width)
+        .filter(|&x| (0..rgba.height).any(|y| is_orange(x, y)))
+        .collect();
+    columns.windows(2).map(|p| p[1] - p[0]).max().unwrap_or(0)
 }
 
 #[test]
-fn missing_readings_are_bridged_only_inside_one_window() {
+fn a_long_night_is_folded_and_a_short_gap_stays_empty() {
     let renderer = D2dRenderer::new().expect("init D2D");
-    let mut report = sample_allowance_report(AllowancePeriod::Hours24);
-    let (start, end) = (report.range_start, report.range_end);
-    let segment = |from, to, continues_window| AllowanceSegment {
-        continues_window,
-        points: [from, to]
-            .map(|timestamp| AllowancePoint {
-                timestamp,
-                used_pct: 50.0,
-            })
-            .to_vec(),
-    };
-    report.providers.truncate(1);
-    report.providers[0].resets.clear();
-    let mut orange = |continues_window| {
-        report.providers[0].segments = vec![
-            segment(start, start + Duration::hours(3), false),
-            segment(end - Duration::hours(3), end, continues_window),
-        ];
-        let chart = render_allowance_chart(&renderer, &report, 740, 260, 96, ThemeMode::Dark)
+    let hole = |report: &AllowanceReport, dpi: u32| {
+        let (width, height) = (740 * dpi / 96, 420 * dpi / 96);
+        let chart = render_allowance_chart(&renderer, report, width, height, dpi, ThemeMode::Dark)
             .expect("render chart");
-        orange_line_pixels_in_the_middle(&chart)
+        widest_hole_in_claude_line(&chart) * 96 / dpi
     };
-    assert_eq!(orange(false), 0, "nothing is known between two windows");
-    assert!(orange(true) > 100, "one window must read as one line");
+    for dpi in [96, 144, 192] {
+        let night = hole(&report_with_pc_off(870, 360), dpi);
+        assert!((24..=34).contains(&night), "night: {night} px at {dpi} DPI");
+        // 4 of 24 hours on a graph that is 596 pixels wide.
+        let short = hole(&report_with_pc_off(600, 360), dpi);
+        assert!(
+            (90..=104).contains(&short),
+            "short: {short} px at {dpi} DPI"
+        );
+    }
+}
+
+/// Return how much the pixel at `(x, y)` differs from the background in the top left corner.
+fn contrast(rgba: &RgbaBitmap, x: u32, y: u32) -> i32 {
+    let at = ((y * rgba.width + x) * 4) as usize;
+    (0..3)
+        .map(|i| (rgba.pixels[at + i] as i32 - rgba.pixels[i] as i32).abs())
+        .max()
+        .unwrap_or(0)
+}
+
+#[test]
+fn a_fold_has_soft_stripes_that_do_not_look_like_a_reset_line() {
+    let renderer = D2dRenderer::new().expect("init D2D");
+    let report = report_with_pc_off(870, 360);
+    for theme in [ThemeMode::Dark, ThemeMode::Light] {
+        let chart =
+            render_allowance_chart(&renderer, &report, 740, 420, 96, theme).expect("render chart");
+        // The fold starts after 570 of the 930 minutes with readings, on 596 - 30 pixels.
+        let fold_left = 130 + 566 * 570 / 930;
+        for x in fold_left + 4..fold_left + 26 {
+            // Only Claude's lane, because the other lanes have a text in the middle.
+            let column: Vec<i32> = (20..120).map(|y| contrast(&chart, x, y)).collect();
+            let striped = column.iter().filter(|c| **c >= 4).count();
+            let strongest = column.iter().max().unwrap();
+            assert!(striped > 20, "{theme:?}: column {x} has {striped} pixels");
+            assert!(*strongest <= 24, "{theme:?}: column {x} has {strongest}");
+        }
+    }
 }
 
 #[test]

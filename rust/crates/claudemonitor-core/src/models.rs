@@ -519,14 +519,19 @@ pub struct AllowancePoint {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct AllowanceSegment {
     pub points: Vec<AllowancePoint>,
-    /// The segment before it is the same limit window, so only readings are missing between them.
-    pub continues_window: bool,
 }
 
 /// Marker of a planned or an early reset on the allowance history chart.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct AllowanceResetMarker {
     pub timestamp: DateTime<Utc>,
+}
+
+/// A long time without readings of any provider, which the chart shows as a thin fold.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AllowanceFold {
+    pub start: DateTime<Utc>,
+    pub end: DateTime<Utc>,
 }
 
 /// Chart series for one provider on the Usage tab.
@@ -550,6 +555,8 @@ pub struct AllowanceReport {
     pub filter: AllowanceFilter,
     pub range_start: DateTime<Utc>,
     pub range_end: DateTime<Utc>,
+    /// The long times without readings, from the oldest to the newest.
+    pub folds: Vec<AllowanceFold>,
     pub providers: Vec<ProviderAllowanceChart>,
 }
 

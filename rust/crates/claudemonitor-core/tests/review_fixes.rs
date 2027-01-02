@@ -837,6 +837,7 @@ fn a_report_for_an_old_filter_is_ignored() {
         filter,
         range_start: t0() - Duration::days(1),
         range_end: t0(),
+        folds: vec![],
         providers: vec![],
     };
     let old = state.allowance_filter;

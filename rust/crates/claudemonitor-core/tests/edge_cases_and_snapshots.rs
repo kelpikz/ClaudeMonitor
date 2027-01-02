@@ -790,6 +790,7 @@ fn reducer_remaining_messages_and_retry_after_enforcement() {
         filter,
         range_start: now - Duration::hours(24),
         range_end: now,
+        folds: vec![],
         providers: vec![],
     };
     reduce(

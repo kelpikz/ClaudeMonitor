@@ -5,8 +5,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use chrono::{DateTime, Duration, Utc};
 
 use crate::models::{
-    AllowanceFilter, AllowanceKind, AllowanceObservation, AllowancePoint, AllowanceReport,
-    AllowanceResetMarker, AllowanceSegment, ProviderAllowanceChart, ProviderId, UsageWindow,
+    AllowanceFilter, AllowanceFold, AllowanceKind, AllowanceObservation, AllowancePoint,
+    AllowanceReport, AllowanceResetMarker, AllowanceSegment, ProviderAllowanceChart, ProviderId,
+    UsageWindow,
 };
 use crate::time::ResetsAt;
 use crate::view::stale_threshold_seconds;
@@ -16,6 +17,8 @@ use crate::wording::{error_display, format_countdown_long, format_elapsed};
 pub const MIN_OVERDUE_SECONDS: u64 = 120;
 /// Reset timestamp jitter tolerated without splitting a series into a new window.
 pub const RESET_TOLERANCE_SECONDS: i64 = 60;
+/// Shortest time without readings of any provider that the chart folds.
+pub const MIN_FOLD_HOURS: i64 = 6;
 
 /// Tell whether `elapsed_seconds` between two readings is a gap in the chart.
 ///
@@ -127,8 +130,28 @@ pub fn build_allowance_report(
         filter,
         range_start,
         range_end: now,
+        folds: long_gaps(&providers),
         providers,
     }
+}
+
+/// Return the long times between two readings in which no provider has a reading.
+fn long_gaps(providers: &[ProviderAllowanceChart]) -> Vec<AllowanceFold> {
+    let mut times: Vec<DateTime<Utc>> = providers
+        .iter()
+        .flat_map(|provider| &provider.segments)
+        .flat_map(|segment| &segment.points)
+        .map(|point| point.timestamp)
+        .collect();
+    times.sort_unstable();
+    times
+        .windows(2)
+        .filter(|pair| pair[1] - pair[0] >= Duration::hours(MIN_FOLD_HOURS))
+        .map(|pair| AllowanceFold {
+            start: pair[0],
+            end: pair[1],
+        })
+        .collect()
 }
 
 fn select_window(obs: &AllowanceObservation, kind: AllowanceKind) -> Option<&UsageWindow> {
@@ -251,11 +274,7 @@ fn build_series(
             reading.after_failure || reading_overdue(elapsed, old.poll_interval_seconds)
         });
         if new_window || readings_missing {
-            segments.push(AllowanceSegment {
-                points: Vec::new(),
-                continues_window: !new_window
-                    && previous.is_some_and(|old| is_same_window(old, reading)),
-            });
+            segments.push(AllowanceSegment { points: Vec::new() });
         }
         if let Some(segment) = segments.last_mut() {
             segment.points.push(AllowancePoint {

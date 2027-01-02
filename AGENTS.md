@@ -25,7 +25,7 @@ rust/
       nudge.rs            — unified NudgeStateMachine (renew_token + wake_session + 3-failure breaker + proof)
       notifications.rs    — downward threshold crossings, window reset alerts, daytime/overnight quiet hours
       placement.rs        — pure taskbar sibling-avoidance slot placement (proptest-verified zero overlap)
-      allowance.rs        — allowance history projection (reset jitter, idle limits, stray 0% readings, overdue gaps)
+      allowance.rs        — allowance history projection (reset jitter, idle limits, stray 0% readings, gaps, folds)
       session_logs.rs     — Claude & Codex local JSONL log parsers + deduplication/reconciliation
       protobuf.rs         — small read-only protobuf wire-format reader for Antigravity blobs
       gemini_log.rs       — Antigravity conversation rows → session records (tokens, model, project)
@@ -59,6 +59,7 @@ rust/
       card_art/           — one module per design (boxes.rs, slim_bars.rs, numbers.rs) + canvas.rs (shared colors, texts, bars, error banner)
       usage_card.rs       — auto-dismissing left-click usage card flyout anchored to the clicked monitor
       chart_art.rs        — Direct2D allowance history chart, one filled line per provider, as a Slint-ready RgbaBitmap
+      chart_axis.rs       — pure time axis of the chart: time to pixel, and the thin folds of long gaps
     claudemonitor-app/    — executable (`ClaudeMonitor.exe`), Slint Fluent UI, and runtime wiring:
       main.rs             — entry point (`ClaudeMonitor.exe` GUI or `ClaudeMonitor.exe poll` JSON subcommand)
       runtime.rs          — main-thread AppRuntime owning AppState and dispatching reducer Effects
@@ -158,6 +159,7 @@ Claude, Codex, and Gemini flow through the same `ReadingSource` trait, `PollSche
 - **Single-instance mutex**: `ClaudeMonitor.SingleInstance` matches the retired v0.1 Python app so two versions never run side-by-side.
 - **Taskbar layout** (`TaskbarConfig`): `providers` holds every provider in order. `claude_items`, `codex_items`, and `gemini_items` hold only the values that each provider shows. A provider without values is not in the label, but it keeps its place. The layout changes the label only, not the tray or the card. The label editor has one `TouchArea`, and Rust finds the part and the drop place (`label_layout.rs`), because new readings make the parts again and that must not stop a drag.
 - **Usage card designs** (`CardDesign`, `[card] design`): to add one, add a variant, a module in `card_art/`, and its arms in `card_art.rs`. The list in **General** → **Appearance** shows `CardDesign::ALL`. `draw_text` cuts text that is too wide, so test the longest texts with `assert_text_fits`.
+- **Gaps in the usage chart**: 6 hours or more (`MIN_FOLD_HOURS`) without readings of *any* provider is one `AllowanceFold`, which the chart draws as a thin fold with soft stripes (not a line, because that looks like a reset). A shorter gap, or a gap of one provider only, stays empty. Never draw a line across a gap.
 - **Codex and Gemini are off by default** (`enabled = false` in `DEFAULT_TOML`), so users without them keep a green icon until they enable them in **Settings…** → **Providers**.
 
 ### A lean nudge

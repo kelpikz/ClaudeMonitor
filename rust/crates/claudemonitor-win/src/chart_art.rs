@@ -1,20 +1,23 @@
 //! Direct2D/DirectWrite allowance history chart renderer producing Slint-ready `RgbaBitmap`s.
 //!
 //! One lane per provider: its name and used percentage at the left, and at the right a filled
-//! line on a fixed 0%–100% scale. All lanes share the time axis at the bottom.
+//! line on a fixed 0%–100% scale. All lanes share the time axis at the bottom. A long time
+//! without readings is a thin fold in this axis, and a shorter one stays empty.
 
 use chrono::{DateTime, Duration, Local, NaiveTime, TimeZone, Utc};
 use claudemonitor_core::allowance::reduce_points;
 use claudemonitor_core::models::{
     AllowancePoint, AllowanceReport, AllowanceSegment, ProviderAllowanceChart, ThemeMode,
 };
+use claudemonitor_core::time::ResetsAt;
+use claudemonitor_core::wording::format_countdown_long;
 use windows::Win32::Graphics::Direct2D::Common::{
     D2D_RECT_F, D2D1_FIGURE_BEGIN_FILLED, D2D1_FIGURE_END_CLOSED, D2D1_FIGURE_END_OPEN,
 };
 use windows::Win32::Graphics::Direct2D::{
-    D2D1_CAP_STYLE_FLAT, D2D1_CAP_STYLE_ROUND, D2D1_DASH_STYLE_CUSTOM, D2D1_DASH_STYLE_SOLID,
-    D2D1_ELLIPSE, D2D1_LINE_JOIN_ROUND, D2D1_STROKE_STYLE_PROPERTIES, ID2D1PathGeometry,
-    ID2D1RenderTarget, ID2D1StrokeStyle,
+    D2D1_ANTIALIAS_MODE_ALIASED, D2D1_CAP_STYLE, D2D1_CAP_STYLE_FLAT, D2D1_CAP_STYLE_ROUND,
+    D2D1_DASH_STYLE_CUSTOM, D2D1_DASH_STYLE_SOLID, D2D1_ELLIPSE, D2D1_LINE_JOIN_ROUND,
+    D2D1_STROKE_STYLE_PROPERTIES, ID2D1PathGeometry, ID2D1RenderTarget, ID2D1StrokeStyle,
 };
 use windows::Win32::Graphics::DirectWrite::{
     DWRITE_FONT_WEIGHT, DWRITE_FONT_WEIGHT_REGULAR, DWRITE_FONT_WEIGHT_SEMI_BOLD,
@@ -22,6 +25,7 @@ use windows::Win32::Graphics::DirectWrite::{
     DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_TEXT_ALIGNMENT_TRAILING,
 };
 
+use crate::chart_axis::{TimeAxis, without_overlaps};
 use crate::d2d::{D2dRenderer, RgbaBitmap};
 use crate::d2d_point;
 use crate::dpi::{DEFAULT_DPI, scale_f32_for_dpi};
@@ -36,6 +40,7 @@ struct ChartPalette {
     muted: Rgb,
     grid: Rgb,
     reset: Rgb,
+    stripe: Rgb,
 }
 
 /// Return the chart colors of `theme`.
@@ -47,6 +52,7 @@ fn palette_for(theme: ThemeMode) -> ChartPalette {
             muted: (160, 160, 160),
             grid: (54, 54, 54),
             reset: (104, 104, 104),
+            stripe: (51, 51, 51),
         },
         ThemeMode::Light => ChartPalette {
             bg: (255, 255, 255),
@@ -54,6 +60,7 @@ fn palette_for(theme: ThemeMode) -> ChartPalette {
             muted: (98, 98, 98),
             grid: (232, 232, 232),
             reset: (165, 165, 165),
+            stripe: (236, 236, 236),
         },
     }
 }
@@ -68,10 +75,18 @@ const BASE_MIN_GRAPH: f32 = 44.0;
 const BASE_DATES_HEIGHT: f32 = 28.0;
 const BASE_DATE_LABEL_WIDTH: f32 = 56.0;
 const BASE_AXIS_TEXT: f32 = 10.5;
+/// Width of one fold. The 7-day chart can have one for each night, so its folds are thinner.
+const BASE_FOLD_WIDTH_ONE_DAY: f32 = 30.0;
+const BASE_FOLD_WIDTH_WEEK: f32 = 12.0;
+/// Space between the stripes of a fold and the lines next to it.
+const BASE_FOLD_MARGIN: f32 = 1.5;
+/// Horizontal distance between two stripes of a fold.
+const BASE_STRIPE_STEP: f32 = 5.0;
+/// Least distance between the middles of two texts below the graphs.
+const BASE_DATE_DISTANCE: f32 = 42.0;
 
-/// Opacity of the fill below a line, and of a line where readings are missing.
+/// Opacity of the fill below a line.
 const AREA_OPACITY: f32 = 0.16;
-const BRIDGE_OPACITY: f32 = 0.5;
 
 /// Hours between two ticks of the 24-hour chart.
 const TICK_HOURS_ONE_DAY: i64 = 4;
@@ -164,21 +179,25 @@ pub fn render_allowance_chart(
             pal: &pal,
             layout,
             width: width as f32,
-            solid: line_style(d2d, None)?,
-            dashed: line_style(d2d, Some(&[4.0, 3.0]))?,
+            solid: line_style(d2d, D2D1_CAP_STYLE_ROUND, None)?,
+            dashed: line_style(d2d, D2D1_CAP_STYLE_FLAT, Some(&[4.0, 3.0]))?,
         };
         painter.fill_background(height as f32)?;
 
+        let axis = painter.time_axis(report);
         let ticks = chart_ticks(report.range_start, report.range_end);
         for (idx, provider) in report.providers.iter().enumerate() {
-            let plot = painter.plot(report, idx);
+            let plot = painter.plot(&axis, idx);
             painter.draw_heading(provider, &plot)?;
             painter.draw_grid(&plot, &ticks)?;
             painter.draw_provider(provider, &plot)?;
         }
-        painter.draw_dates(&painter.plot(report, 0), &ticks)?;
+        painter.draw_dates(&axis, &ticks, is_one_day(report))?;
         if report.providers.iter().any(|p| !p.resets.is_empty()) {
             painter.draw_reset_key()?;
+        }
+        if !report.folds.is_empty() {
+            painter.draw_fold_key()?;
         }
         Ok(())
     })?;
@@ -187,23 +206,13 @@ pub fn render_allowance_chart(
 }
 
 /// The graph area of one lane, which maps readings to pixels.
-struct Plot {
-    left: f32,
-    right: f32,
+struct Plot<'a> {
+    axis: &'a TimeAxis,
     top: f32,
     bottom: f32,
-    start: DateTime<Utc>,
-    end: DateTime<Utc>,
 }
 
-impl Plot {
-    /// Return the horizontal position of `at`.
-    fn x(&self, at: DateTime<Utc>) -> f32 {
-        let span = (self.end - self.start).num_milliseconds().max(1) as f64;
-        let ratio = (at - self.start).num_milliseconds() as f64 / span;
-        self.left + (self.right - self.left) * ratio.clamp(0.0, 1.0) as f32
-    }
-
+impl Plot<'_> {
     /// Return the vertical position of a used percentage.
     fn y(&self, used_pct: f64) -> f32 {
         let ratio = (used_pct / 100.0).clamp(0.0, 1.0) as f32;
@@ -212,29 +221,28 @@ impl Plot {
 
     /// Return the pixel position of a reading.
     fn position(&self, point: &AllowancePoint) -> (f32, f32) {
-        (self.x(point.timestamp), self.y(point.used_pct))
+        (self.axis.x(point.timestamp), self.y(point.used_pct))
     }
 
     /// Return the pixel positions of a segment, without points that are too close to see.
     fn line(&self, segment: &AllowanceSegment) -> Vec<(f32, f32)> {
-        let columns = (self.right - self.left).ceil().max(1.0) as usize;
-        reduce_points(&segment.points, self.start, self.end, columns)
+        let (start, end) = self.axis.range();
+        reduce_points(&segment.points, start, end, self.axis.columns())
             .iter()
             .map(|point| self.position(point))
             .collect()
     }
 }
 
-/// Group the segments that belong to the same limit window.
-fn windows_of(segments: &[AllowanceSegment]) -> impl Iterator<Item = &[AllowanceSegment]> {
-    segments.chunk_by(|_, next| next.continues_window)
-}
-
-/// Create a stroke with round joins, which is dashed when `dashes` is given.
-fn line_style(d2d: &D2dRenderer, dashes: Option<&[f32]>) -> Result<ID2D1StrokeStyle, WinError> {
-    let (cap, dash_style) = match dashes {
-        Some(_) => (D2D1_CAP_STYLE_FLAT, D2D1_DASH_STYLE_CUSTOM),
-        None => (D2D1_CAP_STYLE_ROUND, D2D1_DASH_STYLE_SOLID),
+/// Create a stroke with round joins and the given caps, which is dashed when `dashes` is given.
+fn line_style(
+    d2d: &D2dRenderer,
+    cap: D2D1_CAP_STYLE,
+    dashes: Option<&[f32]>,
+) -> Result<ID2D1StrokeStyle, WinError> {
+    let dash_style = match dashes {
+        Some(_) => D2D1_DASH_STYLE_CUSTOM,
+        None => D2D1_DASH_STYLE_SOLID,
     };
     let properties = D2D1_STROKE_STYLE_PROPERTIES {
         startCap: cap,
@@ -284,6 +292,18 @@ fn crisp(position: f32, width: f32) -> f32 {
     (position - width * 0.5).round() + width * 0.5
 }
 
+/// Return the rising diagonal lines, `step` pixels apart, that cover `area`.
+///
+/// The lines go past the left and right sides, so the caller must clip them.
+fn stripes(area: &D2D_RECT_F, step: f32) -> Vec<((f32, f32), (f32, f32))> {
+    let height = area.bottom - area.top;
+    let count = ((area.right - area.left + height) / step).ceil().max(0.0) as usize;
+    (0..count)
+        .map(|index| area.left - height + index as f32 * step)
+        .map(|x| ((x, area.bottom), (x + height, area.top)))
+        .collect()
+}
+
 /// Size, weight, and alignment of one text.
 struct TextStyle {
     size: f32,
@@ -304,18 +324,27 @@ struct ChartPainter<'a> {
 }
 
 impl ChartPainter<'_> {
-    /// Return the graph area of lane `idx`.
-    fn plot(&self, report: &AllowanceReport, idx: usize) -> Plot {
-        let (top, bottom) = self.layout.graph(idx);
+    /// Return the time axis that all lanes of `report` share.
+    fn time_axis(&self, report: &AllowanceReport) -> TimeAxis {
         let left = self.layout.px(BASE_PLOT_LEFT);
-        Plot {
-            left,
-            right: (self.width - self.layout.px(BASE_PADDING)).max(left + 1.0),
-            top,
-            bottom,
-            start: report.range_start,
-            end: report.range_end,
-        }
+        let right = (self.width - self.layout.px(BASE_PADDING)).max(left + 1.0);
+        let fold_width = if is_one_day(report) {
+            BASE_FOLD_WIDTH_ONE_DAY
+        } else {
+            BASE_FOLD_WIDTH_WEEK
+        };
+        TimeAxis::new(
+            (left, right),
+            (report.range_start, report.range_end),
+            &report.folds,
+            self.layout.px(fold_width),
+        )
+    }
+
+    /// Return the graph area of lane `idx`.
+    fn plot<'a>(&self, axis: &'a TimeAxis, idx: usize) -> Plot<'a> {
+        let (top, bottom) = self.layout.graph(idx);
+        Plot { axis, top, bottom }
     }
 
     /// Fill the whole canvas.
@@ -410,25 +439,38 @@ impl ChartPainter<'_> {
     }
 
     /// Draw the 0%, 50%, and 100% lines with their labels, and one line for each tick.
+    ///
+    /// The grid stops at a fold, which has only its stripes.
     fn draw_grid(&self, plot: &Plot, ticks: &[DateTime<Utc>]) -> Result<(), WinError> {
         let px = |design| self.layout.px(design);
-        for &tick in ticks {
-            let x = crisp(plot.x(tick), self.thin_width());
+        for &tick in ticks.iter().filter(|tick| !plot.axis.is_folded(**tick)) {
+            let x = crisp(plot.axis.x(tick), self.thin_width());
             self.thin_line((x, plot.top), (x, plot.bottom), self.pal.grid, &self.solid)?;
         }
         for pct in [0u8, 50, 100] {
             let y = crisp(plot.y(f64::from(pct)), self.thin_width());
-            self.thin_line((plot.left, y), (plot.right, y), self.pal.grid, &self.solid)?;
+            for (left, right) in plot.axis.open_parts() {
+                self.thin_line((left, y), (right, y), self.pal.grid, &self.solid)?;
+            }
             self.text(
                 &format!("{pct}%"),
                 &self.axis_text(DWRITE_TEXT_ALIGNMENT_TRAILING),
                 D2D_RECT_F {
-                    left: plot.left - px(40.0),
+                    left: plot.axis.left - px(40.0),
                     top: y - px(8.0),
-                    right: plot.left - px(8.0),
+                    right: plot.axis.left - px(8.0),
                     bottom: y + px(8.0),
                 },
             )?;
+        }
+        let margin = px(BASE_FOLD_MARGIN);
+        for (left, right) in plot.axis.folded_parts() {
+            self.draw_stripes(D2D_RECT_F {
+                left: left + margin,
+                top: plot.top,
+                right: right - margin,
+                bottom: plot.bottom,
+            })?;
         }
         Ok(())
     }
@@ -439,12 +481,13 @@ impl ChartPainter<'_> {
         provider: &ProviderAllowanceChart,
         plot: &Plot,
     ) -> Result<(), WinError> {
-        for reset in &provider.resets {
-            self.draw_reset_line(plot.x(reset.timestamp), plot.top, plot.bottom)?;
+        let resets = provider.resets.iter().map(|reset| reset.timestamp);
+        for reset in resets.filter(|reset| !plot.axis.is_folded(*reset)) {
+            self.draw_reset_line(plot.axis.x(reset), plot.top, plot.bottom)?;
         }
         let color = provider.provider.chart_color_rgb();
-        for window in windows_of(&provider.segments) {
-            self.draw_window(window, plot, color)?;
+        for segment in &provider.segments {
+            self.draw_line(&plot.line(segment), plot, color)?;
         }
         match provider.segments.last().and_then(|s| s.points.last()) {
             Some(latest) => self.draw_latest_dot(plot.position(latest), color),
@@ -452,49 +495,26 @@ impl ChartPainter<'_> {
         }
     }
 
-    /// Draw one limit window: its fill, its lines, and faint lines where readings are missing.
-    fn draw_window(
-        &self,
-        window: &[AllowanceSegment],
-        plot: &Plot,
-        color: Rgb,
-    ) -> Result<(), WinError> {
-        let lines: Vec<Vec<(f32, f32)>> = window
-            .iter()
-            .map(|segment| plot.line(segment))
-            .filter(|line: &Vec<_>| !line.is_empty())
-            .collect();
-        let (Some(first), Some(last)) = (
-            lines.first().and_then(|line| line.first()),
-            lines.last().and_then(|line| line.last()),
-        ) else {
+    /// Draw one line and its fill.
+    fn draw_line(&self, line: &[(f32, f32)], plot: &Plot, color: Rgb) -> Result<(), WinError> {
+        let (Some(first), Some(last)) = (line.first(), line.last()) else {
             return Ok(());
         };
-
-        let mut outline = lines.concat();
+        let mut outline = line.to_vec();
         outline.extend([(last.0, plot.bottom), (first.0, plot.bottom)]);
         let fill = self.d2d.solid_brush(self.rt, color, AREA_OPACITY)?;
         let area = path(self.d2d, &outline, true)?;
         unsafe { self.rt.FillGeometry(&area, &fill, None) };
 
-        let faint = self.d2d.solid_brush(self.rt, color, BRIDGE_OPACITY)?;
+        // A path of one point has no length, so a round cap needs a short line to draw.
+        let mut line = line.to_vec();
+        if let [(x, y)] = line[..] {
+            line.push((x + 0.1, y));
+        }
         let stroke = self.d2d.solid_brush(self.rt, color, 1.0)?;
-        for pair in lines.windows(2) {
-            let bridge = [pair[0][pair[0].len() - 1], pair[1][0]];
-            let geometry = path(self.d2d, &bridge, false)?;
-            let width = self.layout.px(1.25);
-            unsafe { self.rt.DrawGeometry(&geometry, &faint, width, &self.solid) };
-        }
-        for line in &lines {
-            // A path of one point has no length, so a round cap needs a short line to draw.
-            let mut line = line.clone();
-            if let [(x, y)] = line[..] {
-                line.push((x + 0.1, y));
-            }
-            let geometry = path(self.d2d, &line, false)?;
-            let width = self.layout.px(1.75);
-            unsafe { self.rt.DrawGeometry(&geometry, &stroke, width, &self.solid) };
-        }
+        let geometry = path(self.d2d, &line, false)?;
+        let width = self.layout.px(1.75);
+        unsafe { self.rt.DrawGeometry(&geometry, &stroke, width, &self.solid) };
         Ok(())
     }
 
@@ -521,9 +541,9 @@ impl ChartPainter<'_> {
             "No readings in this period",
             &self.axis_text(DWRITE_TEXT_ALIGNMENT_CENTER),
             D2D_RECT_F {
-                left: plot.left,
+                left: plot.axis.left,
                 top: middle - half * 2.0,
-                right: plot.right,
+                right: plot.axis.right,
                 bottom: middle,
             },
         )
@@ -535,36 +555,91 @@ impl ChartPainter<'_> {
         self.thin_line((x, top), (x, bottom), self.pal.reset, &self.dashed)
     }
 
+    /// Fill `area` with the soft diagonal stripes of a fold.
+    fn draw_stripes(&self, area: D2D_RECT_F) -> Result<(), WinError> {
+        let brush = self.d2d.solid_brush(self.rt, self.pal.stripe, 1.0)?;
+        let width = self.layout.px(1.0);
+        unsafe {
+            self.rt
+                .PushAxisAlignedClip(&area, D2D1_ANTIALIAS_MODE_ALIASED);
+            for (from, to) in stripes(&area, self.layout.px(BASE_STRIPE_STEP)) {
+                self.rt.DrawLine(
+                    d2d_point!(from.0, from.1),
+                    d2d_point!(to.0, to.1),
+                    &brush,
+                    width,
+                    &self.solid,
+                );
+            }
+            self.rt.PopAxisAlignedClip();
+        }
+        Ok(())
+    }
+
     /// Explain the dashed lines, left of the dates.
     fn draw_reset_key(&self) -> Result<(), WinError> {
-        let px = |design| self.layout.px(design);
-        let left = px(BASE_PADDING);
-        let top = self.layout.dates_top + px(7.0);
-        self.draw_reset_line(left + px(1.0), top, top + px(14.0))?;
+        let (left, top, bottom) = self.key_place(0.0);
+        self.draw_reset_line(left, top, bottom)?;
+        self.draw_key_text("Reset", left, top, bottom)
+    }
+
+    /// Explain the stripes, right of the key of the resets.
+    fn draw_fold_key(&self) -> Result<(), WinError> {
+        let (left, top, bottom) = self.key_place(48.0);
+        let half = self.layout.px(5.0);
+        let middle = (top + bottom) * 0.5;
+        self.draw_stripes(D2D_RECT_F {
+            left: left - half,
+            top: middle - half,
+            right: left + half,
+            bottom: middle + half,
+        })?;
+        self.draw_key_text("No data", left + self.layout.px(3.0), top, bottom)
+    }
+
+    /// Return the line position, top, and bottom of a key that is `offset` from the left edge.
+    fn key_place(&self, offset: f32) -> (f32, f32, f32) {
+        let top = self.layout.dates_top + self.layout.px(7.0);
+        let left = self.layout.px(BASE_PADDING + 1.0 + offset);
+        (left, top, top + self.layout.px(14.0))
+    }
+
+    /// Write the text of a key, right of its line.
+    fn draw_key_text(&self, text: &str, line: f32, top: f32, bottom: f32) -> Result<(), WinError> {
         self.text(
-            "Reset",
+            text,
             &self.axis_text(DWRITE_TEXT_ALIGNMENT_LEADING),
             D2D_RECT_F {
-                left: left + px(8.0),
+                left: line + self.layout.px(7.0),
                 top,
-                right: left + px(70.0),
-                bottom: top + px(14.0),
+                right: line + self.layout.px(69.0),
+                bottom,
             },
         )
     }
 
-    /// Write the date, or the time in a 24-hour chart, below each tick.
-    fn draw_dates(&self, plot: &Plot, ticks: &[DateTime<Utc>]) -> Result<(), WinError> {
+    /// Write the dates or times below the ticks, and the length of each fold in a 24-hour chart.
+    fn draw_dates(
+        &self,
+        axis: &TimeAxis,
+        ticks: &[DateTime<Utc>],
+        one_day: bool,
+    ) -> Result<(), WinError> {
         let px = |design| self.layout.px(design);
-        let one_day = plot.end - plot.start <= Duration::hours(24);
-        let format = if one_day { "%H:%M" } else { "%d %b" };
         let half = px(BASE_DATE_LABEL_WIDTH) * 0.5;
         let top = self.layout.dates_top + px(6.0);
-        for tick in ticks {
-            let center = plot.x(*tick).min(self.width - half).max(plot.left);
+        let labels = date_labels(axis, ticks, one_day)
+            .into_iter()
+            .map(|(x, label)| (x.min(self.width - half).max(axis.left), label))
+            .collect();
+        for (center, label) in without_overlaps(labels, px(BASE_DATE_DISTANCE)) {
+            let mut style = self.axis_text(DWRITE_TEXT_ALIGNMENT_CENTER);
+            if label.is_fold {
+                style.color = self.pal.fg;
+            }
             self.text(
-                &tick.with_timezone(&Local).format(format).to_string(),
-                &self.axis_text(DWRITE_TEXT_ALIGNMENT_CENTER),
+                &label.text,
+                &style,
                 D2D_RECT_F {
                     left: center - half,
                     top,
@@ -577,10 +652,69 @@ impl ChartPainter<'_> {
     }
 }
 
+/// One text below the graphs: the length of a fold, or the date or time of a tick.
+#[derive(Debug, PartialEq)]
+struct AxisLabel {
+    text: String,
+    is_fold: bool,
+}
+
+/// Tell whether `report` covers at most 24 hours.
+fn is_one_day(report: &AllowanceReport) -> bool {
+    report.range_end - report.range_start <= Duration::hours(24)
+}
+
+/// Return the texts below the graphs with their positions, the most important ones first.
+///
+/// A 24-hour chart shows how long each fold is. A 7-day chart has no space for that, and it
+/// keeps the dates in its folds, because most nights have midnight in them.
+fn date_labels(axis: &TimeAxis, ticks: &[DateTime<Utc>], one_day: bool) -> Vec<(f32, AxisLabel)> {
+    let fold_lengths = axis.fold_middles().filter(|_| one_day).map(|(fold, x)| {
+        let text = format_countdown_long(Some(ResetsAt(fold.end)), fold.start);
+        (
+            x,
+            AxisLabel {
+                text,
+                is_fold: true,
+            },
+        )
+    });
+    let format = if one_day { "%H:%M" } else { "%d %b" };
+    let dates = ticks
+        .iter()
+        .filter(|tick| !one_day || !axis.is_folded(**tick))
+        .map(|tick| {
+            let text = tick.with_timezone(&Local).format(format).to_string();
+            (
+                axis.x(*tick),
+                AxisLabel {
+                    text,
+                    is_fold: false,
+                },
+            )
+        });
+    fold_lengths.chain(dates).collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use chrono::Timelike;
+    use claudemonitor_core::models::AllowanceFold;
+
+    #[test]
+    fn stripes_cover_an_area_from_corner_to_corner() {
+        let area = D2D_RECT_F {
+            left: 10.0,
+            top: 0.0,
+            right: 30.0,
+            bottom: 40.0,
+        };
+        let lines = stripes(&area, 5.0);
+        assert_eq!(lines.len(), 12);
+        assert_eq!(lines[0], ((-30.0, 40.0), (10.0, 0.0)));
+        assert_eq!(lines[11], ((25.0, 40.0), (65.0, 0.0)));
+    }
 
     #[test]
     fn graphs_never_reach_each_other_or_the_dates_at_any_scale() {
@@ -622,13 +756,11 @@ mod tests {
     #[test]
     fn a_dense_segment_is_thinned_and_keeps_its_ends() {
         let start = Utc.with_ymd_and_hms(2026, 12, 30, 0, 0, 0).unwrap();
+        let range = (start, start + Duration::seconds(9_999));
         let plot = Plot {
-            left: 0.0,
-            right: 100.0,
+            axis: &TimeAxis::new((0.0, 100.0), range, &[], 0.0),
             top: 0.0,
             bottom: 50.0,
-            start,
-            end: start + Duration::seconds(9_999),
         };
         let segment = AllowanceSegment {
             points: (0..10_000)
@@ -637,7 +769,6 @@ mod tests {
                     used_pct: second as f64 / 9_999.0 * 100.0,
                 })
                 .collect(),
-            continues_window: false,
         };
         let line = plot.line(&segment);
         assert!(line.len() <= 400, "{} points", line.len());
@@ -664,13 +795,34 @@ mod tests {
     }
 
     #[test]
-    fn segments_of_one_window_are_drawn_together() {
-        let segment = |continues_window| AllowanceSegment {
-            points: Vec::new(),
-            continues_window,
+    fn a_fold_shows_its_length_in_a_day_and_the_date_in_a_week() {
+        let midnight = Local
+            .with_ymd_and_hms(2026, 12, 31, 0, 0, 0)
+            .unwrap()
+            .with_timezone(&Utc);
+        let fold = AllowanceFold {
+            start: midnight - Duration::minutes(30),
+            end: midnight + Duration::hours(8),
         };
-        let segments = [false, true, true, false].map(segment);
-        let sizes: Vec<usize> = windows_of(&segments).map(<[_]>::len).collect();
-        assert_eq!(sizes, [3, 1]);
+        let range = (
+            midnight - Duration::hours(10),
+            midnight + Duration::hours(14),
+        );
+        let axis = TimeAxis::new((0.0, 600.0), range, &[fold], 30.0);
+        let ticks = [midnight, midnight + Duration::hours(12)];
+        let texts = |one_day| -> Vec<(String, bool)> {
+            date_labels(&axis, &ticks, one_day)
+                .into_iter()
+                .map(|(_, label)| (label.text, label.is_fold))
+                .collect()
+        };
+        assert_eq!(
+            texts(true),
+            [("8h 30m".to_string(), true), ("12:00".to_string(), false)]
+        );
+        assert_eq!(
+            texts(false),
+            [("31 Dec".to_string(), false), ("31 Dec".to_string(), false)]
+        );
     }
 }
